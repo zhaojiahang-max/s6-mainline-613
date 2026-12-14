@@ -1,0 +1,66 @@
+name: Build EEBBK S6 (H130) Linux 6.13 mainline kernel
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ 's6-mainline-6.13*' ]
+    paths:
+      - 'kernel/**'
+      - 'scripts/**'
+      - '.github/workflows/build-s6-613.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout overlay
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu device-tree-compiler bc bison flex libssl-dev
+
+      - name: Clone sm7150-mainline v6.13.7
+        run: |
+          git clone --depth=1 --branch v6.13.7 https://github.com/sm7150-mainline/linux.git linux
+          echo "Kernel version: $(make -s -C linux kernelversion)"
+
+      - name: Stage S6 DTS and config
+        run: python3 scripts/stage_s6_dts.py --kernel-dir linux --overlay-dir .
+
+      - name: Configure
+        working-directory: linux
+        run: |
+          make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            defconfig sm7150.config sm7150-h130.config
+
+      - name: Build Image.gz + DTB
+        working-directory: linux
+        run: |
+          make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" \
+            Image.gz dtbs 2>&1 | tee ../build.log
+
+      - name: Package artifacts
+        run: |
+          cd linux
+          IMG=out/arch/arm64/boot/Image.gz
+          DTB=out/arch/arm64/boot/dts/qcom/sm7150-eebbk-h130.dtb
+          test -s "$IMG" && test -s "$DTB"
+          cat "$IMG" "$DTB" > out/Image.gz-dtb
+          ls -lh "$IMG" "$DTB" out/Image.gz-dtb
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: s6-h130-6.13.7
+          path: |
+            linux/out/Image.gz
+            linux/out/arch/arm64/boot/dts/qcom/sm7150-eebbk-h130.dtb
+            linux/out/Image.gz-dtb
+            build.log
+          if-no-files-found: error

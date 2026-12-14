@@ -1,0 +1,11 @@
+# These edits are applied automatically and idempotently by scripts/stage_s6_dts.py.
+#
+# arch/arm64/boot/dts/qcom/Makefile:
+dtb-$(CONFIG_ARCH_QCOM)	+= sm7150-eebbk-h130.dtb
+#
+# drivers/gpu/drm/panel/Makefile:
+obj-$(CONFIG_DRM_PANEL_SHARP_H130_WQHD) += panel-sharp-h130-wqhd.o
+#
+# drivers/gpu/drm/panel/Kconfig:
+# Insert kernel/drivers/gpu/drm/panel/Kconfig.sharp-h130 before
+# config DRM_PANEL_SHARP_LQ101R1SX01.

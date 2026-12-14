@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Device Tree for EEBBK P20H130 (步步高 S6 learning tablet)
+ *   SoC   : Qualcomm SM7150-AB (Snapdragon 730G), "sdmmagpie"
+ *   Board : P20H130, Dual Sharp WQHD panel, native 1600x2176 (landscape via rotation)
+ *   Source: derived from sm7150-xiaomi-davinci.dts + sm7150-xiaomi-common.dtsi
+ *           of sm7150-mainline/linux v6.13.7, cross-checked with the
+ *           downstream 4.14 tree (hhsbjbsj/android_kernel_eebbk_sm7150).
+ *
+ * NOTE: This is a STARTING POINT, not a boot-tested DTS. Fields marked
+ *       "FIXME:" must be confirmed from the real device before flashing.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/arm/qcom,ids.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+
+#include "sm7150.dtsi"
+#include "pm6150.dtsi"
+#include "pm6150l.dtsi"
+
+/ {
+	model = "Qualcomm Technologies, Inc. SDMMAGPIEP SoC";
+	/* Root identity MUST mirror the stock DTB#8 for ABL board matching.
+	 * Stock: model="... SDMMAGPIEP SoC", compatible="qcom,sdmmagpiep",
+	 *        msm-id=<0x16e 0>, msm-name="SDMMAGPIEP",
+	 *        pmic-name="PM6150", board-id=<0 0>.
+	 * Keep board-specific compatible as a secondary fallback only. */
+	compatible = "qcom,sdmmagpiep", "eebbk,h130", "qcom,sm7150";
+
+	/* CONFIRMED from downstream boot.img DTB (qcom,sdmmagpiep):
+	 *   qcom,msm-id   = <0x16e 0x0>  (= 366 = SM7150P / Snapdragon 730G)
+	 *   qcom,board-id = <0x0 0x0>
+	 * IMPORTANT: S6 is SDMMAGPIEP (730G) => msm-id 366 = QCOM_ID_SM7150P.
+	 * QCOM_ID_SM7150 is 365 (non-P 7150, e.g. davinci) and will NOT match
+	 * this board's bootloader -> fastboot boot drops straight back to fastboot.
+	 * Do not use the generic IDP board-id <34 0>. */
+	qcom,msm-id = <QCOM_ID_SM7150P 0x0>;
+	qcom,board-id = <0 0x0>;
+	qcom,msm-name = "SDMMAGPIEP";
+	qcom,pmic-name = "PM6150";
+
+	chassis-type = "tablet";
+
+	aliases {
+		serial0 = &uart8;
+		wifi0 = &wifi;
+		/* FIXME: bluetooth node is defined in sm7150-xiaomi-common.dtsi,
+		 * not in sm7150.dtsi. Add bluetooth0 = &bluetooth; only after you
+		 * define a &bluetooth node (needed for WCN3990 BT on S6). */
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		stdout-path = "serial0:115200n8";
+		bootargs = "earlycon console=ttyMSM0,115200";
+
+		/*
+		 * Base 0x9c000000 CONFIRMED from downstream DTB node
+		 *   cont_splash_region@9c000000 { reg = <0x0 0x9c000000 0x0 0x1700000>; }
+		 * Panel CONFIRMED from /proc/cmdline: dsi_dual_sharp_wqhd_video_display
+		 *   = dual DSI, each 800x2176, combined 1600x2176 @60Hz (portrait).
+		 * DRM state confirms mode 1600x2176. Landscape is a rotation in userspace.
+		 * So the native framebuffer is 1600x2176 (NOT 2176x1600 as first drafted).
+		 * See reference/PANEL-IDENTIFIED.md for the full panel timings.
+		 */
+		framebuffer: framebuffer@9c000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x9c000000 0x0 (1600 * 2176 * 4)>;
+			width = <1600>;
+			height = <2176>;
+			stride = <(1600 * 4)>;
+			format = "a8r8g8b8";
+			display = <&panel>;
+			clocks = <&gcc GCC_DISP_HF_AXI_CLK>;
+		};
+	};
+
+	vph_pwr: vph-pwr-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+	};
+
+	/* PM6150L LPG1, downstream period 200 us = 200000 ns.
+	 * Two endpoints plus 255 interpolated steps produce levels 0..255.
+	 * default-brightness-level is an index: 70 matches downstream 0x46. */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pm6150l_lpg 0 200000>;
+		brightness-levels = <0 255>;
+		num-interpolated-steps = <255>;
+		default-brightness-level = <70>;
+		enable-gpios = <&pm6150l_gpios 5 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_backlight_en_pin>;
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		/* Downstream: 3998380_OPPO_Brandon_SDI_5000mA, 4.4V.
+		 * FIXME: S6 is 8020mAh; confirm voltage min/design from fuel gauge. */
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4400000>;
+		energy-full-design-microwatt-hours = <29540000>;
+	};
+
+	/* Hall sensors (flip-cover detection) — CONFIRMED from downstream dtbo:
+	 *   i2c9 (0xa8c000): MXM1120 up/down @0x0f/0x0c, IST8801 @0x18/0x1b.
+	 * Mainline has no driver for these; add only if flip-cover is needed.
+	 *
+	 * Touch: FocalTech FTS @ i2c7 0x38 (see &i2c7 below). Mainline 6.13 has
+	 * no FTS driver — port downstream focaltech_touch or reuse Goodix GT9889
+	 * (same IRQ=9/RESET=8 pins as davinci). See reference/DTBO-ANALYSIS.md.
+	 */
+};
+
+/*
+ * NOTE: cont_splash_mem is NOT defined in sm7150.dtsi (it lives in
+ * sm7150-xiaomi-common.dtsi). We intentionally do not reference it here;
+ * the simple-framebuffer node above is enough for first-boot console.
+ *
+ * Also do NOT /delete-node/ gpu_mem / wlan_msa_mem / adsp_mem etc.: those
+ * are referenced by memory-region = <&...> in sm7150.dtsi, and deleting
+ * them will break the DTC build. Only adjust their `reg` if the live
+ * memory map demands it.
+ */
+
+/* ramoops / pstore — CONFIRMED from downstream boot.img DTB:
+ *   ramoops@a2100000 { reg = <0x0 0xa2100000 0x0 0x80000>;
+ *                       record-size = <0x20000>; console-size = <0x20000>;
+ *                       pmsg-size = <0x20000>; }
+ * This region does not overlap cont_splash (0x9c000000 + 0x1700000 = 0x9d700000).
+ * Requires CONFIG_PSTORE=y CONFIG_PSTORE_RAM=y in the kernel config. */
+&reserved_memory {
+	ramoops@a2100000 {
+		compatible = "ramoops";
+		reg = <0x0 0xa2100000 0x0 0x80000>;
+		record-size = <0x20000>;
+		console-size = <0x20000>;
+		pmsg-size = <0x20000>;
+	};
+};
+
+&uart8 {
+	status = "okay";
+};
+
+/* Touchscreen I2C bus — CONFIRMED from downstream dtbo: the FTS touch
+ * controller is on `qupv3_se7_i2c` = i2c@0xa84000, which maps to主线 i2c7.
+ * (Earlier draft wrongly enabled &i2c2.)
+ *
+ * Mainline 6.13 has NO FocalTech FTS driver. Two options:
+ *   (a) port the downstream focaltech_touch driver (compatible "focaltech,fts"), or
+ *   (b) reuse the mainline goodix driver: davinci's GT9889 sits on the SAME
+ *       GPIOs (IRQ=9, RESET=8) — try "goodix,gt9889" if the panel IC is compatible.
+ * Downstream-confirmed touch parameters (dtbo overlay #2 + live dmesg):
+ *   I2C addr 0x38, IRQ GPIO 9 (flags 0x2008), RESET GPIO 8, 10 touches,
+ *   FTS device ID 0x82, coords 1600x2176 (portrait) -> panel 2176x1600 landscape.
+ *   Live touch sampling confirms X 0..1599 / Y 0..2175 (625 samples).
+ *   Touch suspend/resume is driven by DRM blank events.
+ * Pin function for qup11 = gpio6/gpio7 (data/clock).
+ */
+&i2c7 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	/* TODO: enable once the FTS or Goodix driver is ported/enabled.
+	touchscreen: touchscreen@38 {
+		compatible = "focaltech,fts";   // or "goodix,gt9889"
+		reg = <0x38>;                    // Goodix variant: 0x5d
+		interrupt-parent = <&tlmm>;
+		interrupts = <9 0x2008>;
+		reset-gpios = <&tlmm 8 GPIO_ACTIVE_HIGH>;
+		// fts,max-touch-number = <10>;
+	};
+	*/
+};
+
+/* i2c9 (0xa8c000): hall sensors MXM1120 / IST8801 live here downstream.
+ * Enable the bus; sensor child nodes need custom drivers (not yet written). */
+&i2c9 {
+	status = "okay";
+	clock-frequency = <100000>;
+};
+
+/*
+ * Display supplies. Only the rails required by the Sharp panel and the two
+ * DSI interfaces are declared here; the rest of the PMIC map is still WIP.
+ * vddio = PM6150 L13 is confirmed by sdmmagpie-sde-display.dtsi. DSI rail
+ * names follow the SM7150 mainline common device tree.
+ */
+&apps_rsc {
+	regulators-0 {
+		compatible = "qcom,pm6150-rpmh-regulators";
+		qcom,pmic-id = "a";
+
+		vdd-s4-supply = <&vph_pwr>;
+		vdd-s5-supply = <&vph_pwr>;
+		vdd-l4-l7-l8-supply = <&vreg_s4a_1p1>;
+		vdd-l11-l12-l13-supply = <&vreg_s5a_2p0>;
+
+		vreg_s4a_1p1: smps4 {
+			regulator-min-microvolt = <824000>;
+			regulator-max-microvolt = <1120000>;
+		};
+
+		vreg_s5a_2p0: smps5 {
+			regulator-min-microvolt = <1744000>;
+			regulator-max-microvolt = <2040000>;
+		};
+
+		vdda_mipi_dsi0_pll: vdda_mipi_dsi1_pll: vreg_l4a_0p88: ldo4 {
+			regulator-min-microvolt = <824000>;
+			regulator-max-microvolt = <920000>;
+		};
+
+		vreg_l13a_1p8: ldo13 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1904000>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,pm6150l-rpmh-regulators";
+		qcom,pmic-id = "c";
+
+		vdd-s8-supply = <&vph_pwr>;
+		vdd-l2-l3-supply = <&vreg_s8c_1p35>;
+		vdd-bob-supply = <&vph_pwr>;
+
+		vreg_s8c_1p35: smps8 {
+			regulator-min-microvolt = <1120000>;
+			regulator-max-microvolt = <1408000>;
+		};
+
+		vdda_mipi_dsi0_1p2: vdda_mipi_dsi1_1p2: vreg_l3c_1p23: ldo3 {
+			regulator-min-microvolt = <1144000>;
+			regulator-max-microvolt = <1256000>;
+		};
+
+		vreg_bob: bob {
+			regulator-min-microvolt = <3296000>;
+			regulator-max-microvolt = <3960000>;
+			regulator-allow-bypass;
+		};
+	};
+};
+
+&dispcc {
+	status = "okay";
+};
+
+&mdss {
+	status = "okay";
+};
+
+/* One logical panel on DSI0; DSI1 is the bonded slave. qcom,sync-dual-dsi
+ * makes the MSM DSI manager mirror panel commands to both links. */
+&mdss_dsi0 {
+	vdda-supply = <&vdda_mipi_dsi0_1p2>;
+	qcom,dual-dsi-mode;
+	qcom,master-dsi;
+	qcom,sync-dual-dsi;
+	status = "okay";
+
+	panel: panel@0 {
+		compatible = "eebbk,h130-sharp-wqhd";
+		reg = <0>;
+
+		vddio-supply = <&vreg_l13a_1p8>;
+		reset-gpios = <&pm6150l_gpios 9 GPIO_ACTIVE_LOW>;
+		enp-gpios = <&tlmm 64 GPIO_ACTIVE_HIGH>;
+		enn-gpios = <&tlmm 65 GPIO_ACTIVE_HIGH>;
+		backlight = <&backlight>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_reset_pin &panel_te_pin
+			     &panel_enp_pin &panel_enn_pin>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				panel_in0: endpoint {
+					remote-endpoint = <&mdss_dsi0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				panel_in1: endpoint {
+					remote-endpoint = <&mdss_dsi1_out>;
+				};
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in0>;
+	status = "okay";
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vdda_mipi_dsi0_pll>;
+	status = "okay";
+};
+
+&mdss_dsi1 {
+	vdda-supply = <&vdda_mipi_dsi1_1p2>;
+	qcom,dual-dsi-mode;
+	qcom,sync-dual-dsi;
+
+	/* PLL0 supplies both links in bonded mode. */
+	assigned-clock-parents = <&mdss_dsi0_phy 0>, <&mdss_dsi0_phy 1>;
+	status = "okay";
+};
+
+&mdss_dsi1_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in1>;
+	status = "okay";
+};
+
+&mdss_dsi1_phy {
+	vdds-supply = <&vdda_mipi_dsi1_pll>;
+	status = "okay";
+};
+
+&pm6150l_gpios {
+	panel_reset_pin: panel-reset-state {
+		pins = "gpio9";
+		function = PMIC_GPIO_FUNC_FUNC1;
+		bias-disable;
+		output-low;
+		power-source = <1>;
+	};
+
+	panel_backlight_en_pin: panel-backlight-en-state {
+		pins = "gpio5";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		bias-disable;
+		output-low;
+		power-source = <1>;
+	};
+};
+
+&pm6150l_lpg {
+	status = "okay";
+};
+
+&tlmm {
+	panel_te_pin: panel-te-state {
+		pins = "gpio10";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	panel_enp_pin: panel-enp-state {
+		pins = "gpio64";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	panel_enn_pin: panel-enn-state {
+		pins = "gpio65";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+};
+
+&spmi_bus {
+	/* PM6150 / PM6150L are included; their nodes come from the .dtsi files.
+	 * FIXME: enable the specific PMIC blocks S6 needs (RTC, GPIO keys,
+	 * charger, fuel gauge) after cross-checking downstream. */
+};
+
+/*
+ * CRITICAL FIX — memory size must NOT be left for the bootloader to fill.
+ *
+ * sm7150.dtsi declares:
+ *     memory@80000000 { reg = <0 0x80000000 0 0>; };  // size = 0
+ * with the comment "We expect the bootloader to fill in the size".
+ * Qualcomm ABL only patches the memory node of DTBs it recognizes as
+ * "stock"; it does NOT patch a custom DTB. The result is that the kernel
+ * boots with ZERO usable memory, dies in early boot before earlycon can
+ * print anything, and ABL drops straight back to fastboot — with no
+ * ramoops output at all. This was the root cause of "boot-s6-minimal.img
+ * goes straight to fb, no log".
+ *
+ * Real RAM map confirmed from the stock-kernel ramoops on this device:
+ *     [mem 0x0000000080000000-0x000000027b9fffff]  (8 GB DRAM)
+ * => base 0x80000000, size 0x1fba00000 (0x27ba00000 - 0x80000000).
+ */
+&{/memory@80000000} {
+	/* #size-cells=2 => 64-bit size split into hi/lo cells:
+	 *   size = 0x27ba00000 - 0x80000000 = 0x1_fba00000
+	 *   => hi = 0x1, lo = 0xfba00000  (~7.93 GiB usable DRAM) */
+	reg = <0x0 0x80000000 0x1 0xfba00000>;
+};

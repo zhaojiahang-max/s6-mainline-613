@@ -1,0 +1,17 @@
+# 设备树二进制文件（用户明确要求不推送 dtb）
+*.dtb
+*.dtb.bak
+
+# 打包测试镜像（内含 dtb，属诊断产物）
+output/*.img
+output/*.img.bak
+output/*.bin
+
+# 临时/缓存
+__pycache__/
+*.pyc
+*.log
+*.pre
+
+# 本地归档包
+*.tar.gz

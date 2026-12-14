@@ -1,0 +1,10 @@
+config DRM_PANEL_SHARP_H130_WQHD
+	tristate "EEBBK H130 dual-DSI Sharp WQHD panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here to enable the bring-up driver for the dual-DSI Sharp
+	  WQHD panel assembly in the EEBBK P20H130 (S6) tablet. The native
+	  mode is 1600x2176 at 60 Hz with 24-bit RGB and four lanes per link.
+	  The module will be called panel-sharp-h130-wqhd.
