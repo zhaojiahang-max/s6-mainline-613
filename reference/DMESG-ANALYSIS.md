@@ -101,3 +101,169 @@ ABL 只认它熟悉的那张原厂 DTB。因此策略改为：**以原厂 DTB �
 注意：原厂 DTB 用的是下游 panel compatible，6.13 内核没有对应驱动，
 因此这版**即使进到 init 屏幕也不会亮**——但目的是先越过 fb、拿到新 ramoops，
 确认 timer 修复后内核能走多远，再决定 panel/framebuffer 如何回填。
+
+## 2026-12-14 第三次重大发现: ABL 根本不用 boot.img 里的 DTB
+
+### 决定性证据 (来自新 ramoops 日志 1797261431059884278)
+1. 日志 `Machine model: IDP` —— 但我打包的所有镜像里 DTB 的 model 都是
+   `Qualcomm Technologies, Inc. SDMMAGPIEP SoC`,**没有任何一个含 "IDP" 字符串**。
+2. cmdline 明写 `androidboot.dtb_idx=0 androidboot.dtbo_idx=2`。
+3. 内核是我编译的 `6.13.7-h130-mainline+`。
+   → 内核是我的,但 DTB **不是我放进去的那张**。
+
+### dtbo.img 的真身
+`dtbo.img` (25MB) 不是 overlay 集合,而是一个 **DTB image (magic d7b7ab1e)**,
+内含 9 张 DTB。其中:
+- **dtbo[2]**: `model = "IDP"`, `compatible = qcom,sdmmagpiep-idp`,
+  `msm-id=0x16e(SM7150P)`, `board-id=0x22` —— 与日志 `dtb_idx=0` / IDP 完全对应。
+- 这些 IDP DTB **没有 arm,armv8-timer / cpus / psci / memory** 节点,
+  不是可独立引导的 DTB,而是 ABL 用来与 base DTB 组合的配置片段。
+
+### 原厂 boot.img 的 DTB
+- 只有 1 张 54818 字节 DTB,model = `APQ 8016 SBC`(占位模板),带 timer/cpus。
+- header v2 的 `dtb_size` / `dtb_addr` 字段 = **0** —— 连原厂都是 0,
+  说明该机 ABL 不靠 header 的 dtb 字段加载 DTB。
+
+### 结论: 之前的修改方向全错了
+所有针对「boot.img 内 DTB」的修改(msm-id、memory、timer flags、换原厂DTB、
+10DTB对照)**都没有进入真正被内核使用的 DTB**,所以全部无效。
+这台机的 DTB 来自 ABL 从 dtbo 分区按 board-id 选取 + 组合的机制。
+
+### timer 卡死的真正原因(修正版)
+日志 `Failed to initialize '/soc/timer': -22` + `No interrupt available`:
+内核拿到的最终 DTB 里 `arm,armv8-timer` 节点要么缺失、要么 PPI 无法解析。
+而这个最终 DTB 是 ABL 组合出来的,不是我打包的那张 —— 所以改 boot.img 无效。
+
+### 后续可行方向(需用户确认)
+1. **路线A(推荐先验证)**: 确认 `fastboot boot boot.img` 时 ABL 是否读 boot.img 内 DTB。
+   若 fastboot boot 路径与 flash 路径不同,可能有机会。
+2. **路线B**: 把修复后的完整 DTB 刷进 dtbo 分区对应槽位(风险高,需先备份 dtbo)。
+3. **路线C**: 内核侧Patch——在 early_init_dt_scan 阶段强制注入/修正 timer 节点,
+   不依赖 bootloader 传的 DTB。改动内核源码,一次编译,最可控。
+4. **路线D**: 用 `qcom,msm-id`/`board-id` 匹配策略,让 ABL 选中我们构造的 DTB。
+
+## 2026-12-14 第四次: 修正 + 真正根因 (PDC interrupt-parent)
+
+### 修正上一条
+"ABL 完全不用 boot.img DTB" 不准确。证据: 新日志里 b220000 错误与
+armv7-timer-mem 失败**都消失了**,说明我禁用该节点的修改生效了 ——
+内核确实用上了 boot.img 里的 DTB (作为 base),只是 dtbo overlay 把 model 覆盖成了 IDP。
+
+### 真正根因 (已定位)
+原厂 DTB 根节点 `interrupt-parent = <0x01>`,而 **phandle 0x01 指向的不是 GIC,
+而是 PDC 控制器 `interrupt-controller@b220000` (qcom,pdc-sdmmagpie)**。
+GIC 的 phandle 是 0x1a。
+
+- timer 节点位于 `soc{}` 下,继承了根节点的 PDC 作为 interrupt-parent;
+- PDC 的 compatible `qcom,pdc-sdmmagpie` 在 6.13 主线无驱动 → 无 irq domain;
+- 因此 timer 的 4 个 PPI <1 1 8>... 解析全部失败 → arch_timer_ppi[] 全空 →
+  `arch_timer: No interrupt available, giving up` → `timer_probe: no matching timers found`。
+- 旧日志的 `irq: no irq domain found for interrupt-controller@b220000` 正是此因。
+
+主线 sm7150.dtsi 的 timer 节点在**根节点**下 (不继承 soc 的 PDC),用 GIC_PPI。
+
+### 修复
+在 timer 节点显式指定 GIC 作为 interrupt-parent,覆盖继承的 PDC:
+```dts
+timer {
+    compatible = "arm,armv8-timer";
+    interrupt-parent = <0x1a>;   /* 新增: 直连 GIC v3 */
+    interrupts = <0x01 0x01 0x08 ...>;
+    clock-frequency = <0x124f800>;
+};
+```
+已重编译 `stock-h130-timerfixed.dtb` 并重打包 `boot-s6-minimal.img` / `boot-s6.img`,
+校验 DTB 内 timer 的 interrupt-parent=0x1a 正确。
+
+### 下一步验证
+刷 `fastboot boot boot-s6-minimal.img`,再抓 ramoops。期待:
+`arch_timer: No interrupt available` 消失,出现 `clocksource: arch_sys_counter`、
+`sched_clock` 正常,内核继续推进到 ramdisk/init。
+
+## 2026-12-14 第五次(终局): 真正的根因是内核缺 PDC compatible
+
+### 用户提供了一张"能开机、符合6.13"的参考 DTB (reference/reference-working.dtb,
+553761 字节, model=IDP, board-id=0x22, 即日志里 IDP 的来源)。
+反编译后与之前用的 397KB DTB 逐节点对比:
+- **timer 节点完全相同**: interrupts=<1 1 f08 1 2 f08 1 3 f08 1 0 f08>,
+  无显式 interrupt-parent, 根 interrupt-parent=<0x01>(指向 PDC b220000)。
+- 差异 3943 行全是 IDP 板级外设/board-id/status,与 timer 无关。
+
+结论: timer 卡死与 DTB 无关 —— "能开机"取决于内核侧能否解析 PDC。
+
+### 决定性根因
+主线 `drivers/irqchip/qcom-pdc.c` 的 match 表只有:
+    IRQCHIP_MATCH("qcom,pdc", qcom_pdc_init)
+而 S6/SDMMAGPIEP 的 DTB 里 PDC 控制器是 `qcom,pdc-sdmmagpie`。
+=> 驱动不 probe => PDC 无 irq domain => 根 interrupt-parent 指向它 =>
+   arch timer 的 4 个 PPI 解析失败 => arch_timer_ppi[] 全空 =>
+   `arch_timer: No interrupt available, giving up` + `timer_probe: no matching timers found`。
+
+旧日志的 `irq: no irq domain found for interrupt-controller@b220000` 正是此因的铁证。
+
+### 修复(内核侧,根本性)
+给 qcom-pdc.c 增加 compatible:
+    IRQCHIP_MATCH("qcom,pdc-sdmmagpie", qcom_pdc_init)
+补丁留档: patches/0001-irqchip-qcom-pdc-add-sdmmagpie-compat.patch
+已单独编译 qcom-pdc.o 通过, 正在完整重编 Image.gz。
+
+### 注意
+- 上一步"给 timer 加 interrupt-parent=0x1a"的 DTB 改动可保留(等价绕开 PDC),
+  但内核侧 PDC 补丁更根本, 两者任一即可让 timer 通。
+- 参考 DTB (参考-working.dtb) 应作为打包基底, 因为它才是真机实际使用的 board-id=0x22 配置。
+
+### 最终产物 (2026-12-14 23:37)
+新内核 Image.gz (14201335B) 已含 PDC 补丁, 校验解压后含字符串 qcom,pdc-sdmmagpie。
+用用户提供的参考 DTB (IDP, board-id=0x22, 与设备 dtb_idx=0 匹配) 打包:
+
+| 镜像 | DTB | 用途 |
+|---|---|---|
+| `boot-ref-orig.img` | 参考DTB原样 | **首选**: 验证 PDC 补丁是否让 timer 通过 |
+| `boot-ref-orig-full.img` | 参考DTB原样 + 原厂ramdisk | 备选 |
+| `boot-ref-timerfix.img` | 参考DTB + timer直连GIC | 双保险 |
+| `boot-s6-minimal.img` | 之前的stock基底 + timerfix + 新内核 | 对照 |
+
+### 验证预期
+刷 boot-ref-orig.img 后抓 ramoops:
+- `arch_timer: No interrupt available` 应消失
+- 出现 `qcom-pdc ...` probe 成功、irq domain 建立
+- `clocksource: arch_sys_counter` 正常注册
+
+## 2026-12-14 追加: 启用 SELinux 配置
+
+### 背景
+用户要求内核具备以下 SELinux 能力 (为跑原厂 Android userland):
+- CONFIG_SECURITY_SELINUX / _BOOTPARAM / _DEVELOP
+- CONFIG_AUDIT / CONFIG_NET (依赖)
+- CONFIG_LSM 含 selinux
+
+### 检查结论 (补全前)
+- CONFIG_AUDIT=y ✅ / CONFIG_NET=y ✅ / CONFIG_SECURITY=y ✅ 已有
+- CONFIG_SECURITY_SELINUX 系列 ❌ 全部未开
+- CONFIG_LSM="landlock,lockdown,yama,loadpin,safesetid,ipe,bpf" — 有 LSM 但不含 selinux
+
+### 关键坑: 片段依赖
+SECURITY_SELINUX 在 6.13 的硬依赖是 `SECURITY_NETWORK && AUDIT && NET && INET`。
+只加 AUDIT/NET 会被 Kconfig 静默丢弃 (片段合并时 CONFIG_LSM 生效但 SELINUX 开关消失)。
+补上 `CONFIG_SECURITY_NETWORK=y` 后三项开关全部生效; NETWORK_SECMARK 由 select 自动带入。
+
+### 另一个坑: make 读的是内核树内的片段副本
+`make defconfig sm7150.config sm7150-h130.config` 读的是
+`$K/arch/arm64/configs/sm7150-h130.config`,不是工作区 kernel/configs 那份。
+每次改片段后必须先 cp 同步到内核树再 make。
+
+### CONFIG_LSM 正确写法
+在原有列表末尾追加,不能替换:
+CONFIG_LSM="landlock,lockdown,yama,loadpin,safesetid,ipe,bpf,selinux"
+
+### 变更文件
+- kernel/configs/sm7150-h130.config (已同步到内核树 arch/arm64/configs/)
+- 已重新生成 .config, 全部 9 项验证通过
+- 内核 Image.gz 重编中 (含上轮 PDC 补丁 + 本轮 SELinux)
+
+### SELinux 重编结果 (2026-12-15 00:02)
+新内核 Image.gz = 14319145 B, 校验解压后含 SELinux 字符串与 qcom,pdc-sdmmagpie (两补丁均在)。
+已用新内核重打包全部 4 个镜像, 上一轮备份为 *-preSELINUX.img.bak:
+- boot-ref-orig.img / boot-ref-orig-full.img / boot-ref-timerfix.img / boot-s6-minimal.img
+kernel size in header = 14319145 校验一致。
+ booting cmdline 建议带 `selinux=0` 或 `enforcing=0` (BOOTPARAM/DEVELOP 已开) 以免缺 sepolicy 时卡死。

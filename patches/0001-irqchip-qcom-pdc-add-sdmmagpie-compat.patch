@@ -1,0 +1,24 @@
+From: S6 mainline port
+Subject: [PATCH] irqchip: qcom-pdc: add qcom,pdc-sdmmagpie compatible
+
+The SM7150P (SDMMAGPIEP) downstream DTB names the PDC controller
+"qcom,pdc-sdmmagpie", but the mainline qcom-pdc driver only matches
+"qcom,pdc". Without this, the PDC irq domain is never created, and
+since the DTB root's interrupt-parent points at the PDC, the arch
+timer PPIs fail to parse:
+    arch_timer: No interrupt available, giving up
+    timer_probe: no matching timers found
+
+Add the downstream compatible so the generic PDC driver binds and
+creates the wakeup irq domain, letting timer PPIs resolve via PDC->GIC.
+
+--- a/drivers/irqchip/qcom-pdc.c
++++ b/drivers/irqchip/qcom-pdc.c
+@@ -367,5 +367,6 @@ static int qcom_pdc_init(struct device_node *node, struct device_node *parent)
+ 
+ IRQCHIP_PLATFORM_DRIVER_BEGIN(qcom_pdc)
+ IRQCHIP_MATCH("qcom,pdc", qcom_pdc_init)
++IRQCHIP_MATCH("qcom,pdc-sdmmagpie", qcom_pdc_init)
+ IRQCHIP_PLATFORM_DRIVER_END(qcom_pdc)
+ MODULE_DESCRIPTION("Qualcomm Technologies, Inc. Power Domain Controller");
+ MODULE_LICENSE("GPL v2");
