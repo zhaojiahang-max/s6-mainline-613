@@ -1,126 +1,182 @@
-# 步步高 S6（EEBBK P20H130）→ Linux 6.13 主线移植工作区
+# 步步高 S6（EEBBK P20H130）→ Linux 6.13 主线移植
+
+把步步高 S6 学习平板的原厂 4.14 内核迁移到主线 **Linux 6.13.7**（`sm7150-mainline`），目标是让主线内核在这台骁龙 730G 设备上真正跑起来。
+
+> **最新状态（2026-12-15）**：内核已含 PDC + SELinux 双补丁并完成编译，`output/` 下有 4 个可 `fastboot boot` 测试的 boot 镜像。当前卡点已定位到内核侧 PDC 驱动匹配问题并修复，**等待真机验证 timer 是否恢复**。
 
 ## 目标设备
 
 | 项目 | 值 |
 |---|---|
 | 设备 | 步步高 S6 学习平板，型号 P20H130 |
-| SoC | 高通骁龙 730G（SM7150-AB），平台代号 sdmmagpie |
+| SoC | 高通骁龙 730G，SM7150P / SDMMAGPIEP（`qcom,msm-id=366`）|
 | 原厂内核 | Linux 4.14.190（后续 4.14.357）|
-| 屏幕 | 12.7"，2176×1600 |
-| 触控 | FocalTech FTS（下游 `focaltech_touch`）|
-| 霍尔 | MXM1120（UP/DOWN）+ IST8801 |
-| PMIC | PM6150 + PMI632 |
-| WLAN | WCN3990（下游 qcacld-3.0，主线 ath10k_snoc）|
+| 屏幕 | 12.7"，1600×2176，双路 DSI bonded，Sharp WQHD 245222kHz |
+| 触控 | FocalTech FTS，i2c7 地址 0x38 |
+| 霍尔 | MXM1120 + IST8801（i2c9）|
+| PMIC | PM6150 + PM6150L + PMI632 |
+| WLAN | WCN3990（主线 ath10k_snoc）|
+| 内存 | 0x80000000–0x27b9fffff，约 7.93 GiB |
 
 ## 为什么是 6.13
 
 - `sm7150-mainline/linux` 提供 **v6.13.7 稳定 tag** 和完整的 SM7150 主线支持（`sm7150.dtsi` 5000+ 行、13 款设备树）。
-- 6.12 恰好是 SM7150 主线支持的空档：Google ACK `android16-6.12-lts` 只有 PMIC 和 SM6125（OPPO 那台），没有 SM7150；主线社区也从 6.11 直接跳到 6.13。
+- 6.12 恰好是 SM7150 主线支持的空档：Google ACK `android16-6.12-lts` 没有 SM7150；主线社区也从 6.11 直接跳到 6.13。
 - 因此 **6.13 是 SM7150 可用主线里最低且最稳的版本**，比回移 6.12 省大量工作。
 
-## 文件说明
+## 当前进展
 
-| 文件 | 用途 |
+| 阶段 | 状态 |
 |---|---|
-| `PORTING-CHECKLIST.md` | **先看这个**：分阶段移植清单、现成/需移植/需新写对照、术语映射 |
-| `kernel/dts/sm7150-eebbk-h130.dts` | S6 的 6.13 主线设备树初稿（含 FIXME 标注）|
-| `kernel/configs/sm7150-h130.config` | S6 内核配置片段（基于 sm7150.config 的增量）|
-| `Makefile.append` | 需要追加到内核 DTS Makefile 的行 |
-| `scripts/stage_s6_dts.py` | 把 DTS/config 挂载到克隆的内核树（幂等）|
-| `scripts/build.sh` | 本地一键编译脚本 |
-| `.github/workflows/build-s6-613.yml` | GitHub Actions 云端编译工作流 |
+| 硬件真值采集（boot.img / dtbo.img / dmesg / DRM state）| ✅ 完成 |
+| 主线 DTS 初稿（双 DSI、panel、backlight、触控、霍尔、ramoops）| ✅ 完成 |
+| Sharp panel 6.13 驱动框架 | ✅ 完成 |
+| 内核源码级编译 + boot.img 打包（64MB、header v2）| ✅ 完成 |
+| 定位 timer 卡死根因：PDC `qcom,pdc-sdmmagpie` 主线无驱动匹配 | ✅ 完成 |
+| 内核侧 PDC compatible 补丁 | ✅ 已打并重编 |
+| SELinux 配置（三项开关 + LSM + 依赖）| ✅ 已开并重编 |
+| 真机验证 boot 镜像、继续推进 ramdisk/init/display | 🔄 进行中 |
+
+### 关键发现：timer 卡死的真正根因
+
+ramoops 日志显示内核起来后卡在 `arch_timer: No interrupt available` / `timer_probe: no matching timers found`。逐节点反编译原厂 DTB 后确认：
+
+- DTB 根节点 `interrupt-parent = <0x01>` 指向 **PDC 控制器** `interrupt-controller@b220000`（`qcom,pdc-sdmmagpie`）；
+- 主线 `drivers/irqchip/qcom-pdc.c` 只匹配 `qcom,pdc`，不认下游的 `qcom,pdc-sdmmagpie` → PDC 不 probe → 无 irq domain → timer 的 4 个 PPI 全部解析失败；
+- 旧日志的 `irq: no irq domain found for interrupt-controller@b220000` 正是铁证。
+
+修复（内核侧，见 `patches/`）：
+```c
+IRQCHIP_MATCH("qcom,pdc-sdmmagpie", qcom_pdc_init)
+```
+这解释了为什么用户提供的"能开机的参考 DTB"和原厂 DTB 的 timer 节点完全相同——差别在内核而非 DTB。
+
+### 排错过程中的其他坑（详见 `reference/DMESG-ANALYSIS.md`）
+
+- **`CONFIG_LSM` 不能整体替换**，要在原列表末尾追加 `selinux`；
+- **SELinux 硬依赖 `SECURITY_NETWORK`**，只加 `AUDIT`/`NET` 会被 Kconfig 静默丢弃；
+- **`make` 读的是内核树内的 config 副本**，改片段后必须先 `cp` 同步到 `arch/arm64/configs/`；
+- 主线 `sm7150.dtsi` 的 memory 节点是空壳（size=0），ABL 不给自定义 DTB 回填——需要在 DTS 里写死真实内存；
+- 原厂 boot.img 的 header v2 是 `dtb_size`/`dtb_addr=0`，这台机的 DTB 由 ABL 从 dtbo 按 index 选取 + overlay 组合。
+
+## 目录结构
+
+| 路径 | 用途 |
+|---|---|
+| `PORTING-CHECKLIST.md` | 分阶段移植清单、现成/需移植/需新写对照、术语映射 |
+| `kernel/dts/sm7150-eebbk-h130.dts` | S6 的 6.13 主线设备树（含 FIXME 标注）|
+| `kernel/configs/sm7150-h130.config` | S6 内核配置片段（含 SELinux、PDC 相关）|
+| `patches/` | 内核源码补丁（qcom-pdc sdmmagpie compatible）|
+| `scripts/stage_s6_dts.py` | 把 DTS/config/驱动挂载到内核树（幂等）|
+| `scripts/build.sh` | 一键编译脚本 |
+| `scripts/pack_bootimg.py` | 纯 Python boot.img 打包（原厂 header v2 模板、64MB padding）|
+| `output/` | 构建产物：`Image.gz`、ramdisk、4 个 boot 镜像、诊断镜像 |
+| `reference/` | 分析文档：BOOT/DTBO/DMESG/PANEL 分析与排错记录 |
+| `collect/` | 真机资料抓取脚本（在线 adb / 离线 boot.img / Termux root）|
+
+## 构建产物（output/）
+
+| 文件 | 说明 |
+|---|---|
+| `Image.gz` | 最终内核，14319145B，含 **PDC + SELinux 双补丁** |
+| `boot-ref-orig.img` | **首选测试**：参考 DTB（IDP, board-id=0x22）+ 新内核 + 最小 ramdisk |
+| `boot-ref-timerfix.img` | 双保险：参考 DTB + timer 直连 GIC |
+| `boot-ref-orig-full.img` | 参考 DTB + 原厂 ramdisk |
+| `boot-s6-minimal.img` | 原厂基底 DTB + timerfix + 新内核（对照）|
+| `ramdisk-*.cpio.gz` | 最小 / 原厂 ramdisk |
+
+> 按约定仓库内不含任何 `.dtb` 二进制；DTB 需从 `kernel/dts/` 源码编译，或在 boot 镜像内查看。
 
 ## 快速开始
 
-### 云端编译（推荐）
-
-1. 把本目录内容放到一个新仓库的 `s6-mainline-6.13` 分支。
-2. 触发 Actions 的 `Build EEBBK S6 (H130) Linux 6.13 mainline kernel`。
-3. 下载产物 `s6-h130-6.13.7`：含 `Image.gz`、`sm7150-eebbk-h130.dtb`、`Image.gz-dtb`。
+完整内核树见姊妹仓库 [`s6-linux-kernel-6.13`](https://github.com/zhaojiahang-max/s6-linux-kernel-6.13)。
 
 ### 本地编译
 
 ```bash
-bash scripts/build.sh /path/to/build
+# 1. 挂载本工作区的 DTS/config/驱动到内核树
+python3 scripts/stage_s6_dts.py --kernel-dir /path/to/linux --overlay-dir .
+
+# 2. 同步 config 片段(注意 make 读的是内核树内的副本)
+cp kernel/configs/sm7150-h130.config /path/to/linux/arch/arm64/configs/
+
+# 3. 打 PDC 补丁
+cd /path/to/linux && patch -p1 < /path/to/patches/0001-irqchip-qcom-pdc-add-sdmmagpie-compat.patch
+
+# 4. 生成配置并编译(顺序不可倒)
+make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig sm7150.config sm7150-h130.config
+make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image.gz
 ```
 
-### 临时启动（不要直接 flash）
+### 打包与临时启动
 
 ```bash
-fastboot boot Image.gz-dtb     # 先用 boot，保留原厂系统可恢复
+python3 scripts/pack_bootimg.py \
+  --kernel output/Image.gz \
+  --dtb output/ref-idp-orig.dtb \
+  --ramdisk output/ramdisk-minimal.cpio.gz \
+  --base-boot output/boot-header-original.bin \
+  --pad-to 67108864 --out output/boot-ref-orig.img
+
+# 只 fastboot boot, 不要直接 flash, 保留原厂系统可恢复
+fastboot boot output/boot-ref-orig.img
 ```
 
-## Stage 0 真机信息采集（移植前必做）
+启动后抓日志验证（重点看 timer 是否通）：
+```
+adb shell su -c 'cat /sys/fs/pstore/console-ramoops-0'
+```
+期待看到：`No interrupt available` 消失、`clocksource: arch_sys_counter` 正常注册、内核推进到 ramdisk/init。建议 cmdline 带 `selinux=0` 或 `enforcing=0`（BOOTPARAM/DEVELOP 已开），避免缺 sepolicy 时卡死。
 
-见 `collect/` 目录，分在线/离线两条路：
+## Stage 0 真机信息采集（collect/）
 
-**在线（设备能开 USB 调试时）——抓运行时硬件信息：**
+**在线（设备能开 USB 调试时）：**
 ```bash
-# 把脚本推到设备并执行
 adb push collect/device_capture.sh /data/local/tmp/
 adb shell "sh /data/local/tmp/device_capture.sh"
 adb pull /sdcard/s6-capture ./s6-capture
 ```
-产出：`00-device.txt`（型号/kernel）、`01-iomem.txt`（内存布局）、`02-dt-root.txt`（msm-id/board-id）、`03/04-dt-*-paths.txt`（屏/触控节点）、`06-dmesg-hw.txt`（关键硬件日志）、`09-partitions.txt`（分区/fstab）。
+产出：`00-device.txt`、`01-iomem.txt`、`02-dt-root.txt`、`03/04-dt-*-paths.txt`、`06-dmesg-hw.txt`、`09-partitions.txt`。
 
-**离线（有 boot.img 时）——提取并反编译原厂 DTB：**
+**离线（有 boot.img 时）：**
 ```bash
 bash collect/extract_dtb.sh /path/to/boot.img ./dtb-out
 ```
-产出：`h130-downstream.dts`（完整下游设备树，可直接对照主线节点）。
+产出：`h130-downstream.dts`（完整下游设备树）。
 
-**Termux + 已 root（推荐，本设备已解锁并 root）：**
+**Termux + 已 root（本设备已解锁并 root）：**
 ```bash
-termux-setup-storage                             # 授权访问 /sdcard
-su                                               # 进入 root shell
-bash /sdcard/termux_root_capture.sh              # root 专用增强版
+termux-setup-storage && su
+bash /sdcard/termux_root_capture.sh
+# 只需回传 /sdcard/s6-capture/00-SUMMARY.txt
 ```
-运行后**只需把 `/sdcard/s6-capture/00-SUMMARY.txt` 发回**即可（自动生成，含屏幕/触控/内存地址/msm-id 等全部关键字段）。有 root 时 `/proc/device-tree` 就是原厂 DTB 的展开版，无需 boot.img。若摘要中屏幕/触控字段不全，再补发 `02b-dt-full-dump.txt` 或 `06-dmesg-hw.txt`。
+有 root 时 `/proc/device-tree` 就是原厂 DTB 的展开版，无需 boot.img。通用版 `collect/termux_capture.sh` 会自动检测 root 状态。
 
-**Termux 通用版（root 状态自动检测）：**
-```bash
-bash collect/termux_capture.sh
-```
-有 root 抓全量；无 root 只抓基础项并提示缺口。结果在 `/sdcard/s6-capture/`。
+## 已从原厂资料确认的硬件数据
 
-> 学习机如无法开 USB 调试：从固件包提取 boot.img，用离线路径 `extract_dtb.sh` 即可；屏幕型号也可拆机看屏排线 IC 丝印。
+详见 `reference/BOOT-IMG-ANALYSIS.md`、`DTBO-ANALYSIS.md`、`PANEL-IDENTIFIED.md`、`DMESG-ANALYSIS.md`：
 
-## 已从原厂 boot.img 确认的硬件数据（2026-12-12）
+- `qcom,msm-id = <366 0x0>`（SM7150P）、`qcom,pmic-name = PM6150`；
+- framebuffer / cont_splash 基址 `0x9c000000`，ramoops `0xa2100000` size `0x80000`；
+- 触控 FTS @ i2c7 地址 0x38，IRQ GPIO9，RESET GPIO8（PM6150L GPIO9 为 panel reset，勿混）；
+- 霍尔 MXM1120 + IST8801 @ i2c9；
+- 屏：cmdline `msm_drm.dsi_display0=dsi_dual_sharp_wqhd_video_display`（`dtbo_idx=2`），双路 Sharp WQHD 2×(800×2176)，帧缓冲 1600×2176@60Hz。
 
-用户提供了原厂 `boot.img`（64MB）。反编译其内嵌 DTB 后确认（详见 `reference/BOOT-IMG-ANALYSIS.md`）：
+## 相关仓库
 
-- `qcom,msm-id = <366 0x0>`（SM7150 ✅）、`qcom,pmic-name = PM6150` ✅
-- **framebuffer / cont_splash 基址 = `0x9c000000`**（已从 FIXME 变为确认值）
-- **ramoops = `0xa2100000`, size `0x80000`**（已落实为 reserved-memory 节点）
-- 反编译的下游 DTS 存档在 `reference/`（soc.dts / sdmmagpiep-soc.dts）
-
-**dtbo.img 也已反编译**（2026-12-12，详见 `reference/DTBO-ANALYSIS.md`）：
-- 触控：**FocalTech FTS @ i2c7(0xa84000) 地址 0x38，IRQ GPIO9，RESET GPIO8**，10 点，坐标 1600×2176 → 已修正设备树总线（原误 i2c2）
-- 霍尔：MXM1120(0x0c/0x0f) + IST8801(0x18/0x1b) @ i2c9
-- 对照 davinci 主线 Goodix GT9889 用相同 IRQ9/RESET8，可尝试复用主线驱动
-
-**屏幕 panel 已确认**（2026-12-12，详见 `reference/PANEL-IDENTIFIED.md`）：从 `/proc/cmdline` 读到
-`msm_drm.dsi_display0=dsi_dual_sharp_wqhd_video_display`（`dtbo_idx=2`/`dtb_idx=8`）——**双路 Sharp WQHD video 屏，2×(800×2176)=1600×2176@60Hz**。DRM state 与 dtbo 里的 panel 节点（时序/on-command/背光/拓扑）全部交叉验证。已据此修正设备树 framebuffer 方向为 1600×2176（原 2176×1600 有误）。dmesg 另确认触控 FTS Device ID 0x82、实测坐标 1600×2176。
-
-至此三份原厂资料（boot.img / dtbo.img / dmesg+cmdline）已把全部关键硬件字段确认完毕。剩余为纯开发工作：写/移植 Sharp panel 驱动（含双 DSI 拼接）、FTS 或 Goodix 触控驱动、霍尔驱动。
-
-## 验证状态
-
-- ✅ `sm7150-eebbk-h130.dts` 已通过 **v6.13.7 真实头文件 + cpp + dtc** 编译，回填真实地址后再次通过，产出 77KB DTB（无 error）。
-- ✅ `stage_s6_dts.py` 端到端测试通过（含幂等性验证）。
-- ✅ `build.sh` / workflow 语法检查通过。
-
-## 重要提醒
-
-- **设备树初稿含 FIXME**：RAM 地址、屏幕 panel、触控驱动、霍尔驱动必须按真机信息补齐，不能直接当成品。
-- 屏幕（2176×1600 BOE）和 FocalTech 触控是最大工作量，主线 6.13 无现成驱动。
-- 学习机 Bootloader 若能解锁，先用 `fastboot boot` 验证，切勿覆盖原厂 `boot`。
-- 原厂 boot.img 的反编译成果已归档在 `reference/`；屏幕/触控仍需 dtbo，Stage 0 采集见 `PORTING-CHECKLIST.md`。
+| 平台 | 仓库 | 内容 |
+|---|---|---|
+| GitHub | `zhaojiahang-max/s6-mainline-613` | 本仓库：移植工作区与产物 |
+| GitHub | `zhaojiahang-max/s6-linux-kernel-6.13` | 完整主线 6.13.7 内核树 |
+| Gitee | `mujunzhao/s6-mainline-613` | 移植工作区 |
+| Gitee | `mujunzhao/s6-linux-*` | 内核树 5 个分片 |
+| Gitee | `mujunzhao/s6-workspace-archive` | 完整工作区压缩包分卷 |
 
 ## 参考来源
 
 - 主线内核：https://github.com/sm7150-mainline/linux (v6.13.7)
 - SM7150 Wiki：https://wiki.postmarketos.org/wiki/Qualcomm_Snapdragon_730/730G/732G_(SM7150)
 - 下游 4.14 源码：https://github.com/hhsbjbsj/android_kernel_eebbk_sm7150
-- 架构范式（OPPO 6.12 项目）：https://github.com/hhsbjbsj/android_kernel_oppo_sm6125-resukisu-final (pchm30-gki-6.12-stage1)
+- 架构范式（OPPO 6.12 项目）：https://github.com/hhsbjbsj/android_kernel_oppo_sm6125-resukisu-final
+
+项目为个人主线内核移植研究，设备树参考上游 `sm7150-mainline/linux`（GPLv2），Sharp panel 驱动基于 `panel-simple` 框架编写。
