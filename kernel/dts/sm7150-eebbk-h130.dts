@@ -23,13 +23,14 @@
 #include "pm6150l.dtsi"
 
 / {
-	model = "Qualcomm Technologies, Inc. SDMMAGPIEP SoC";
-	/* Root identity MUST mirror the stock DTB#8 for ABL board matching.
-	 * Stock: model="... SDMMAGPIEP SoC", compatible="qcom,sdmmagpiep",
-	 *        msm-id=<0x16e 0>, msm-name="SDMMAGPIEP",
-	 *        pmic-name="PM6150", board-id=<0 0>.
-	 * Keep board-specific compatible as a secondary fallback only. */
-	compatible = "qcom,sdmmagpiep", "eebbk,h130", "qcom,sm7150";
+	/* Root identity MUST match the board-id ABL selects via dtbo_idx=2.
+	 * The live device boots stock DTB with model="IDP",
+	 * compatible="qcom,sdmmagpiep-idp", board-id=<0x22 0>. ABL on this
+	 * board matches the IDP configuration (dtbo_idx=2 / board-id 0x22);
+	 * board-id=<0 0> made ABL reject this DTB and drop straight to
+	 * fastboot with no log. Keep msm-id=366 (SM7150P / 730G). */
+	model = "IDP";
+	compatible = "qcom,sdmmagpiep-idp", "qcom,sdmmagpiep", "qcom,idp", "eebbk,h130", "qcom,sm7150";
 
 	/* CONFIRMED from downstream boot.img DTB (qcom,sdmmagpiep):
 	 *   qcom,msm-id   = <0x16e 0x0>  (= 366 = SM7150P / Snapdragon 730G)
@@ -39,7 +40,7 @@
 	 * this board's bootloader -> fastboot boot drops straight back to fastboot.
 	 * Do not use the generic IDP board-id <34 0>. */
 	qcom,msm-id = <QCOM_ID_SM7150P 0x0>;
-	qcom,board-id = <0 0x0>;
+	qcom,board-id = <0x22 0x0>;
 	qcom,msm-name = "SDMMAGPIEP";
 	qcom,pmic-name = "PM6150";
 

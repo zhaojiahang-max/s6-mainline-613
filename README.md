@@ -2,7 +2,7 @@
 
 把步步高 S6 学习平板的原厂 4.14 内核迁移到主线 **Linux 6.13.7**（`sm7150-mainline`），目标是让主线内核在这台骁龙 730G 设备上真正跑起来。
 
-> **最新状态（2026-12-15）**：内核已含 PDC + SELinux 双补丁并完成编译，`output/` 下有 4 个可 `fastboot boot` 测试的 boot 镜像。当前卡点已定位到内核侧 PDC 驱动匹配问题并修复，**等待真机验证 timer 是否恢复**。
+> **最新状态（2026-12-16）**：内核已含 PDC + SELinux 双补丁并完成编译。已完整解包当前安卓16原厂 boot.img(64MB)/dtbo.img(24MB)，确认其主板 DTB 与参考 DTB 同源（msm-id=366 / board-id=0x22 / sdmmagpiep-idp）。定位到两个关键根因：① pdcfull 只改 PDC 节点 cell 数、未同步全树 3-cell 中断导致退步；② **80KB 主线 DTB 卡 fb 的真因是 board-id=<0 0> 不匹配本机 ABL（要求 0x22）**。已据此修正主线 DTS 根身份并生成 `boot-mainline-idp.img`，**等待真机验证是否越过 fb**。详见 `reference/DMESG-ANALYSIS.md` 第七节。
 
 ## 目标设备
 

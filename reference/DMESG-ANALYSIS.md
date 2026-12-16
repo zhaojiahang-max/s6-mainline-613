@@ -267,3 +267,79 @@ CONFIG_LSM="landlock,lockdown,yama,loadpin,safesetid,ipe,bpf,selinux"
 - boot-ref-orig.img / boot-ref-orig-full.img / boot-ref-timerfix.img / boot-s6-minimal.img
 kernel size in header = 14319145 校验一致。
  booting cmdline 建议带 `selinux=0` 或 `enforcing=0` (BOOTPARAM/DEVELOP 已开) 以免缺 sepolicy 时卡死。
+
+## 2026-12-15 第六次: 重大突破 — 内核首次完整启动到 /init
+
+### 日志 (console-ramoops-0(6).log, boot-ref-timerfix.img)
+- 内核 `6.13.7-h130-mainline+ #2`,编译时间 Dec 15 00:01:43 = 含 SELinux 的新内核 ✅
+- **timer 致命错误消失**: 没有 `No interrupt available` / `timer_probe: no matching timers found`
+  (仅剩 `arch_timer: Frame missing virt irq` + `/soc/timer@0x17c20000: -22`,那是可选的第 4 个 frame,无害)
+- `sched_clock` / 8 核 SMP 全部起来,内存 7636644K/8316928K 正常
+- **跑到 `Run /init as init process` (line 667)** — 之前所有镜像从未到达
+- `SELinux: Initializing` + `LSM: lsm=capability,selinux` 生效
+
+### 两个镜像的差异解释了"一个有一个没日志"
+- `boot-ref-timerfix.img` = 参考DTB + **timer 显式 interrupt-parent=GIC** → timer 通 → 有完整日志
+- `boot-ref-orig.img` = 参考DTB原样(timer 继承 PDC) → PDC probe 失败 → timer PPI 仍解析失败 → 死在早期 → 无日志
+=> timer 直连 GIC 的修复是有效的; PDC 补丁单独不够(因 PDC 自身 probe 也失败)
+
+### 新的卡点: PDC probe 仍失败 → 大量设备 deferred
+```
+/soc/interrupt-controller@b220000: invalid reg size, please fix DT
+/soc/interrupt-controller@b220000: failed to init PDC pin-hwirq mapping
+qcom_pdc b220000.interrupt-controller: probe with driver qcom_pdc failed with error -22
+```
+根因(主线 qcom-pdc.c 要求,原厂 DTB 都不满足):
+1. `qcom,pdc-ranges` 属性**缺失** → `pdc_setup_pin_mapping()` 返回 -EINVAL
+   (主线 sm7150.dtsi 有 `<0 480 94> <94 609 31> ...`)
+2. reg size=0x400 < QCOM_PDC_SIZE(0x30000) → 只是 warn,不致命
+
+导致 deferred probe pending: UFS(1d84000.ufshc)、GPU(kgsl-3d0)、SPMI(pmic)、
+smmu、cpu-pmu、sdhci 等全部 `supplier b220000 not ready` → **存储/PMIC 没起来,进不了 Android**。
+
+### "卡一"的真正含义(推断)
+内核已完全启动,但:
+- minimal ramdisk 无 /dev/console → `unable to open an initial console`,init 的 printf 到不了串口
+  但 init 进程实际在跑(sleep 死循环) → 屏幕无输出 = 看起来"卡"
+- 无显示驱动 / UFS 未 probe → 进不了 Android userland
+
+### 下一步修复方向
+给参考 DTB 的 PDC 节点补 `qcom,pdc-ranges`(从主线 sm7150.dtsi 抄),并把 reg size 改到 0x30000。
+这样 PDC probe 成功 → UFS/PMIC/GPU 全部正常 → 配合原厂 ramdisk 尝试进 Android。
+
+### 修复产物 (2026-12-15 21:49)
+生成补全 PDC 的 DTB (`output/ref-idp-pdcfull.dtb`, 553021B):
+- PDC 节点: compatible 加 sm7150-pdc/pdc, reg size 0x400→0x30000,
+  #interrupt-cells 3→2, 补 qcom,pdc-ranges=<0 480 94><94 609 31><125 63 1>
+- 保留 timer 直连 GIC (interrupt-parent=0x1a)
+- 因只有根节点引用 PDC 作 interrupt-parent(timer 已绕开),改 cells 安全
+
+| 镜像 | 用途 |
+|---|---|
+| `boot-pdcfull-min.img` | 首选: 验证 PDC probe 成功、UFS/GPU/PMIC 解除 deferred |
+| `boot-pdcfull-full.img` | 原厂 ramdisk, 尝试进 Android |
+
+预期: `qcom_pdc ... probe success`,deferred probe 消失,UFS 起来后能挂载。
+
+## 2026-12-15 第七次: pdcfull 退步 + 主线DTB身份修复
+
+### boot-pdcfull-full 日志诊断 (console-ramoops-0(7).log)
+- 卡在 0.755s `io scheduler bfq registered`,未到 `Run /init`(timerfix 曾到 line 667)。
+- 根因: pdcfull 只把 PDC 节点从 3-cell 改成 2-cell,而原厂 DTB 全树设备中断仍是
+  3-cell `<0 0x163 0>` → 与主线 PDC `irq_domain_translate_twocell`(2-cell)冲突
+  → `irq: no irq domain found for interrupt-controller@b220000` → 全设备 deferred。
+- 结论: cell 数是全树属性,不能只改 PDC 一个节点。硬件参数(pdc-ranges/reg/GIC)
+  本身与主线 sm7150.dtsi 完全一致,没问题。
+
+### 主线框架 DTB 卡 fb 的真正原因
+- 80KB 主线 DTB (sm7150-eebbk-h130.dtb) 历史上一直卡 fb 无日志。
+- 对比能启动的 540KB 参考 DTB,根身份差异:
+    参考: model=IDP, compatible=qcom,sdmmagpiep-idp, board-id=<0x22 0>
+    主线: model=...SDMMAGPIEP SoC, compatible=qcom,sdmmagpiep, board-id=<0 0>
+- 本机 ABL 按 dtbo_idx=2 / board-id=0x22 选 IDP 配置;board-id=<0 0> 匹配不上 → 拒启回 fb。
+- 修复: 主线 DTS 根身份改为与参考 DTB 完全一致(IDP / sdmmagpiep-idp / 0x22),
+  保留主线全树 2-cell 的正确结构。重编译 + 打包 => boot-mainline-idp.img。
+
+### 待验证候选
+- boot-mainline-dts.img  : 主线 DTB 原身份(board-id=0) — 已知卡 fb,对照用
+- boot-mainline-idp.img  : 主线 DTB + IDP 身份(board-id=0x22) — 本次新产物,待刷机验证
