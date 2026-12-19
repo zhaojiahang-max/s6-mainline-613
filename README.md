@@ -180,3 +180,9 @@ bash /sdcard/termux_root_capture.sh
 - 架构范式（OPPO 6.12 项目）：https://github.com/hhsbjbsj/android_kernel_oppo_sm6125-resukisu-final
 
 项目为个人主线内核移植研究，设备树参考上游 `sm7150-mainline/linux`（GPLv2），Sharp panel 驱动基于 `panel-simple` 框架编写。
+
+## 2026-12-19 最新进展（6.13 收尾）
+- 回补 v6.19 的 dpu active-ctl 系列（DPU>=5.0 单 CTL 管两个 intf）后，每帧 underrun 归零：vsync 连续 60fps、underrun 0（`ufs-1ctl-noidle`, d042094d）。
+- 之前做的：UFS / USB ACM / pstore / NTFS3(v6.16 backport) / PM6150 电源 / 双 DSI / GPU 固件 / WiFi(ath10k_snoc probe 通过，WLFW 需 MPSS)。
+- 屏幕仍亮灰屏，不能显示画面（下一步查 split display / LM 输出）。
+- 详细日志见工作区 README（/home/hi/s6-gitee/README.md）。
