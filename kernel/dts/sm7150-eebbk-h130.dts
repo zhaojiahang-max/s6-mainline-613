@@ -17,6 +17,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 
 #include "sm7150.dtsi"
 #include "pm6150.dtsi"
@@ -173,16 +174,16 @@
 	status = "okay";
 	clock-frequency = <400000>;
 
-	/* TODO: enable once the FTS or Goodix driver is ported/enabled.
 	touchscreen: touchscreen@38 {
-		compatible = "focaltech,fts";   // or "goodix,gt9889"
-		reg = <0x38>;                    // Goodix variant: 0x5d
+		compatible = "focaltech,fts";
+		reg = <0x38>;
 		interrupt-parent = <&tlmm>;
-		interrupts = <9 0x2008>;
-		reset-gpios = <&tlmm 8 GPIO_ACTIVE_HIGH>;
-		// fts,max-touch-number = <10>;
+		interrupts = <9 IRQ_TYPE_LEVEL_LOW>;
+		focaltech,reset-gpio = <&tlmm 8 0>;
+		focaltech,irq-gpio = <&tlmm 9 0x2008>;
+		focaltech,max-touch-number = <10>;
+		focaltech,display-coords = <0 0 0x63f 0x87f>;
 	};
-	*/
 };
 
 /* i2c9 (0xa8c000): hall sensors MXM1120 / IST8801 live here downstream.
@@ -208,6 +209,7 @@
 		vdd-l4-l7-l8-supply = <&vreg_s4a_1p1>;
 		vdd-l11-l12-l13-supply = <&vreg_s5a_2p0>;
 		vdd-l5-l16-l17-l18-l19-supply = <&vreg_bob>;
+		vdd-l10-l14-l15-supply = <&vph_pwr>;
 
 		vreg_s4a_1p1: smps4 {
 			regulator-min-microvolt = <824000>;
@@ -222,6 +224,16 @@
 		vdda_ufs_core: vdd_usb_hs_core: vdda_mipi_dsi0_pll: vdda_mipi_dsi1_pll: vreg_l4a_0p88: ldo4 {
 			regulator-min-microvolt = <824000>;
 			regulator-max-microvolt = <920000>;
+		};
+
+		vreg_l10a_1p8: ldo10 {
+			regulator-min-microvolt = <1719488>;
+			regulator-max-microvolt = <1832000>;
+		};
+
+		vreg_l15a_1p8: ldo15 {
+			regulator-min-microvolt = <1700096>;
+			regulator-max-microvolt = <1904000>;
 		};
 
 		vreg_l13a_1p8: ldo13 {
@@ -513,4 +525,320 @@
 	vdd-1.3-rfa-supply = <&vreg_l2c_1p2>;
 	vdd-3.3-ch0-supply = <&vreg_l10c_3p2>;
 	vdd-3.3-ch1-supply = <&vreg_l11c_2p95>;
+};
+
+&qupv3_id_1 {
+	status = "okay";
+};
+
+&gpi_dma1 {
+	status = "okay";
+};
+
+&remoteproc_adsp {
+	status = "okay";
+	firmware-name = "qcom/sm7150/adsp.mdt";
+};
+
+/ {
+	sound {
+		compatible = "qcom,sm8250-sndcard";
+		model = "EEBBK S6";
+		audio-routing = "IN1_HPHL", "HPHL_OUT", "IN2_HPHR", "HPHR_OUT", "IN3_AUX", "AUX_OUT", "SpkrLeft IN", "WSA_SPK1 OUT", "SpkrRight IN", "WSA_SPK2 OUT";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <0>;
+	};
+	dai@1 {
+		reg = <1>;
+	};
+	dai@2 {
+		reg = <2>;
+	};
+	dai@3 {
+		reg = <3>;
+	};
+};
+
+&soc {
+	va_mclk_clk: va-mclk-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <12288000>;
+	};
+
+	vamacro: codec@62f20000 {
+		compatible = "qcom,sm8250-lpass-va-macro";
+		reg = <0 0x62f20000 0 0x1000>;
+		clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+		clock-names = "mclk", "macro";
+		#clock-cells = <0>;
+		clock-output-names = "fsgen";
+		#sound-dai-cells = <1>;
+	};
+
+	rxmacro: rxmacro@62ee0000 {
+		pinctrl-names = "default";
+		pinctrl-0 = <&rx_swr_active>;
+		compatible = "qcom,sm8250-lpass-rx-macro";
+		reg = <0 0x62ee0000 0 0x1000>;
+		clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&vamacro>;
+		clock-names = "mclk", "npl", "macro", "fsgen";
+		#clock-cells = <0>;
+		clock-output-names = "mclk";
+		#sound-dai-cells = <1>;
+	};
+
+
+	txmacro: txmacro@62ec0000 {
+		pinctrl-names = "default";
+		pinctrl-0 = <&tx_swr_active>;
+		compatible = "qcom,sm8250-lpass-tx-macro";
+		reg = <0 0x62ec0000 0 0x1000>;
+		clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&vamacro>;
+		clock-names = "mclk", "npl", "macro", "fsgen";
+		#clock-cells = <0>;
+		clock-output-names = "mclk";
+		#sound-dai-cells = <1>;
+	};
+};
+
+&soc {
+	swr1: soundwire@62ef0000 {
+		reg = <0 0x62ef0000 0 0x2000>;
+		compatible = "qcom,soundwire-v1.5.1";
+		interrupts = <GIC_SPI 297 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&rxmacro>;
+		clock-names = "iface";
+		label = "RX";
+		qcom,din-ports = <0>;
+		qcom,dout-ports = <5>;
+		qcom,ports-sinterval-low = /bits/ 8 <0x03 0x1f 0x1f 0x07 0x00>;
+		qcom,ports-offset1 = /bits/ 8 <0x00 0x00 0x0b 0x01 0x00>;
+		qcom,ports-offset2 = /bits/ 8 <0x00 0x00 0x0b 0x00 0x00>;
+		qcom,ports-hstart = /bits/ 8 <0xff 0x03 0xff 0xff 0xff>;
+		qcom,ports-hstop = /bits/ 8 <0xff 0x06 0xff 0xff 0xff>;
+		qcom,ports-word-length = /bits/ 8 <0x01 0x07 0x04 0xff 0xff>;
+		qcom,ports-block-pack-mode = /bits/ 8 <0xff 0x00 0x01 0xff 0xff>;
+		qcom,ports-lane-control = /bits/ 8 <0x01 0x00 0x00 0x00 0x00>;
+		qcom,ports-block-group-count = /bits/ 8 <0xff 0xff 0xff 0xff 0x00>;
+		#sound-dai-cells = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+	};
+};
+
+&soc {
+	swr2: soundwire@62ed0000 {
+		reg = <0 0x62ed0000 0 0x2000>;
+		compatible = "qcom,soundwire-v1.5.1";
+		interrupts = <GIC_SPI 296 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&txmacro>;
+		clock-names = "iface";
+		label = "TX";
+		qcom,din-ports = <5>;
+		qcom,dout-ports = <0>;
+		qcom,ports-sinterval-low = /bits/ 8 <0xff 0x01 0x01 0x03 0x03>;
+		qcom,ports-offset1 = /bits/ 8 <0xff 0x01 0x00 0x02 0x00>;
+		qcom,ports-offset2 = /bits/ 8 <0xff 0x00 0x00 0x00 0x00>;
+		qcom,ports-block-pack-mode = /bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+		qcom,ports-hstart = /bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+		qcom,ports-hstop = /bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+		qcom,ports-word-length = /bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+		qcom,ports-block-group-count = /bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+		#sound-dai-cells = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+	};
+};
+
+&swr1 {
+	status = "okay";
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010a00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010a00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <1 2 3 4>;
+	};
+};
+
+&{/} {
+	wcd937x: audio-codec {
+		compatible = "qcom,wcd9375-codec";
+		pinctrl-names = "default";
+		pinctrl-0 = <&wcd937x_reset_gpio_state>;
+		reset-gpios = <&lpass_tlmm 6 GPIO_ACTIVE_LOW>;
+		vdd-rxtx-supply = <&vreg_l10a_1p8>;
+		vdd-px-supply = <&vreg_l10a_1p8>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+		vdd-buck-supply = <&vreg_l15a_1p8>;
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <1800000>;
+		qcom,micbias3-microvolt = <1800000>;
+		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000 500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+		#sound-dai-cells = <1>;
+	};
+};
+
+/ {
+	sound {
+		wcd-playback-dai-link {
+			link-name = "WCD Playback";
+			cpu {
+				sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+			};
+			codec {
+				sound-dai = <&wcd937x 0>, <&swr1 0>, <&rxmacro 0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+	};
+};
+
+&lpass_tlmm {
+	wcd937x_reset_gpio_state: wcd937x-reset-gpio-state {
+		pins = "gpio6";
+		function = "gpio";
+		drive-strength = <16>;
+		output-high;
+	};
+};
+
+&soc {
+	wsa_macro: wsamacro@62f00000 {
+		compatible = "qcom,sm8250-lpass-wsa-macro";
+		reg = <0 0x62f00000 0 0x1000>;
+		clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&vamacro>;
+		clock-names = "mclk", "npl", "macro", "fsgen";
+		#clock-cells = <0>;
+		clock-output-names = "mclk";
+		#sound-dai-cells = <1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wsa_swr_active>;
+	};
+
+	swr0: soundwire@62f10000 {
+		reg = <0 0x62f10000 0 0x2000>;
+		compatible = "qcom,soundwire-v1.5.1";
+		interrupts = <GIC_SPI 295 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&wsa_macro>;
+		clock-names = "iface";
+		label = "WSA";
+		qcom,din-ports = <2>;
+		qcom,dout-ports = <6>;
+		qcom,ports-sinterval-low = /bits/ 8 <0x07 0x1f 0x3f 0x07 0x1f 0x3f 0x0f 0x0f>;
+		qcom,ports-offset1 = /bits/ 8 <0x01 0x02 0x0c 0x06 0x12 0x0d 0x07 0x0a>;
+		qcom,ports-offset2 = /bits/ 8 <0xff 0x00 0x1f 0xff 0x00 0x1f 0x00 0x00>;
+		qcom,ports-block-pack-mode = /bits/ 8 <0x0 0x0 0x1 0x0 0x0 0x1 0x0 0x0>;
+		#sound-dai-cells = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+	};
+};
+
+&tlmm {
+	wsa_swr_active: wsa-swr-active-state {
+		clk-pins {
+			pins = "gpio49";
+			function = "wsa_clk";
+			drive-strength = <2>;
+			bias-bus-hold;
+		};
+		data-pins {
+			pins = "gpio50";
+			function = "wsa_data";
+			drive-strength = <4>;
+			bias-bus-hold;
+		};
+	};
+};
+
+&swr0 {
+	status = "okay";
+	wsa_spk_l: speaker@0,3 {
+		compatible = "sdw10217211000";
+		reg = <0 3>;
+		powerdown-gpios = <&tlmm 51 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&spkr1_sd_n_active>;
+		sound-name-prefix = "SpkrLeft";
+		#sound-dai-cells = <0>;
+	};
+	wsa_spk_r: speaker@0,4 {
+		compatible = "sdw10217211000";
+		reg = <0 4>;
+		powerdown-gpios = <&tlmm 52 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&spkr2_sd_n_active>;
+		sound-name-prefix = "SpkrRight";
+		#sound-dai-cells = <0>;
+	};
+};
+
+/ {
+	sound {
+		wsa-dai-link {
+			link-name = "WSA Playback";
+			cpu {
+				sound-dai = <&q6afedai WSA_CODEC_DMA_RX_0>;
+			};
+			codec {
+				sound-dai = <&wsa_spk_l>, <&wsa_spk_r>, <&swr0 0>, <&wsa_macro 0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+	};
+};
+
+&tlmm {
+	spkr1_sd_n_active: spkr1-sd-n-active-state {
+		pins = "gpio51";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-high;
+	};
+	spkr2_sd_n_active: spkr2-sd-n-active-state {
+		pins = "gpio52";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-high;
+	};
 };
