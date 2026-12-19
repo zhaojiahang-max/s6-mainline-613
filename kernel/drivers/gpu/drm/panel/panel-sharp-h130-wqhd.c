@@ -38,8 +38,6 @@ struct sharp_h130 {
 	struct gpio_desc *en_gpio;
 };
 
-void msm_dsi_host_test_pattern_en(struct mipi_dsi_host *host);
-
 static inline struct sharp_h130 *to_sharp_h130(struct drm_panel *panel)
 {
 	return container_of(panel, struct sharp_h130, base);
@@ -196,24 +194,6 @@ static int sharp_h130_enable(struct drm_panel *panel)
 	ret = sharp_h130_select_page(ctx, false);
 	if (ret)
 		return ret;
-
-	{
-		u8 pm = 0;
-		struct mipi_dsi_device *rd = ctx->dsi1 ? ctx->dsi1 : ctx->dsi;
-		int pr = mipi_dsi_dcs_get_power_mode(rd, &pm);
-
-		dev_info(&ctx->dsi->dev, "h130 panel power mode read: ret=%d pm=0x%02x\n",
-			 pr, pm);
-		{
-			u8 e1 = 0, e2 = 0, e3 = 0;
-			int r1 = mipi_dsi_dcs_read(rd, 0x0d, &e1, 1);
-			int r2 = mipi_dsi_dcs_read(rd, 0x0e, &e2, 1);
-			int r3 = mipi_dsi_dcs_read(rd, 0xac, &e3, 1);
-			dev_info(&ctx->dsi->dev, "h130 esd0d=%d/0x%02x esd0e=%d/0x%02x esdac=%d/0x%02x\n",
-				 r1, e1, r2, e2, r3, e3);
-		}
-	}
-
 
 	return 0;
 }
