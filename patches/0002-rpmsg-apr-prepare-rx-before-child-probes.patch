@@ -1,0 +1,125 @@
+--- a/drivers/soc/qcom/apr.c
++++ b/drivers/soc/qcom/apr.c
+@@ -636,6 +636,13 @@
+ 	spin_lock_init(&apr->svcs_lock);
+ 	idr_init(&apr->svcs_idr);
+ 
++	/* The router state and callback are ready. Publish receive buffers
++	 * before child probes can send synchronous requests to the DSP.
++	 */
++	ret = rpmsg_prepare_rx(rpdev);
++	if (ret)
++		goto handle_release;
++
+ 	ret = of_apr_add_pd_lookups(dev);
+ 	if (ret)
+ 		goto handle_release;
+--- a/drivers/rpmsg/rpmsg_core.c
++++ b/drivers/rpmsg/rpmsg_core.c
+@@ -526,6 +526,34 @@
+ 					rpdev->id.name);
+ }
+ 
++/**
++ * rpmsg_prepare_rx() - advertise receive readiness before issuing requests
++ * @rpdev: channel whose endpoint and client callback state are initialized
++ *
++ * Called only from the channel driver's probe, serialized by the driver
++ * core, after all receive callback state is initialized. A driver that probes
++ * children which synchronously query the remote must advertise receive
++ * readiness first. Normal probe completion also uses this helper, so each
++ * successful probe announces readiness only once.
++ *
++ * Return: zero on success or a negative error from the transport.
++ */
++int rpmsg_prepare_rx(struct rpmsg_device *rpdev)
++{
++	int ret = 0;
++
++	if (!rpdev || !rpdev->ept || !rpdev->ops)
++		return -EINVAL;
++	if (rpdev->rx_prepared)
++		return 0;
++	if (rpdev->ops->announce_create)
++		ret = rpdev->ops->announce_create(rpdev);
++	if (!ret)
++		rpdev->rx_prepared = true;
++	return ret;
++}
++EXPORT_SYMBOL_GPL(rpmsg_prepare_rx);
++
+ /*
+  * when an rpmsg driver is probed with a channel, we seamlessly create
+  * it an endpoint, binding its rx callback to a unique local rpmsg
+@@ -541,6 +569,8 @@
+ 	struct rpmsg_channel_info chinfo = {};
+ 	struct rpmsg_endpoint *ept = NULL;
+ 	int err;
++
++	rpdev->rx_prepared = false;
+ 
+ 	err = dev_pm_domain_attach(dev, true);
+ 	if (err)
+@@ -571,7 +601,7 @@
+ 	}
+ 
+ 	if (ept && rpdev->ops->announce_create) {
+-		err = rpdev->ops->announce_create(rpdev);
++		err = rpmsg_prepare_rx(rpdev);
+ 		if (err) {
+ 			dev_err(dev, "failed to announce creation\n");
+ 			goto remove_rpdev;
+@@ -584,6 +614,7 @@
+ 	if (rpdrv->remove)
+ 		rpdrv->remove(rpdev);
+ destroy_ept:
++	rpdev->rx_prepared = false;
+ 	if (ept)
+ 		rpmsg_destroy_ept(ept);
+ out:
+@@ -605,6 +636,7 @@
+ 
+ 	if (rpdev->ept)
+ 		rpmsg_destroy_ept(rpdev->ept);
++	rpdev->rx_prepared = false;
+ }
+ 
+ static const struct bus_type rpmsg_bus = {
+--- a/include/linux/rpmsg.h
++++ b/include/linux/rpmsg.h
+@@ -49,6 +49,7 @@
+  * @ept: the rpmsg endpoint of this channel
+  * @announce: if set, rpmsg will announce the creation/removal of this channel
+  * @little_endian: True if transport is using little endian byte representation
++ * @rx_prepared: transport receive readiness announced during the current probe
+  */
+ struct rpmsg_device {
+ 	struct device dev;
+@@ -59,6 +60,7 @@
+ 	struct rpmsg_endpoint *ept;
+ 	bool announce;
+ 	bool little_endian;
++	bool rx_prepared;
+ 
+ 	const struct rpmsg_device_ops *ops;
+ };
+@@ -172,6 +174,7 @@
+ 
+ int rpmsg_register_device_override(struct rpmsg_device *rpdev,
+ 				   const char *driver_override);
++int rpmsg_prepare_rx(struct rpmsg_device *rpdev);
+ int rpmsg_register_device(struct rpmsg_device *rpdev);
+ int rpmsg_unregister_device(struct device *parent,
+ 			    struct rpmsg_channel_info *chinfo);
+@@ -207,6 +210,11 @@
+ 	return -ENXIO;
+ }
+ 
++static inline int rpmsg_prepare_rx(struct rpmsg_device *rpdev)
++{
++	return -ENXIO;
++}
++
+ static inline int rpmsg_register_device(struct rpmsg_device *rpdev)
+ {
+ 	return -ENXIO;

@@ -186,3 +186,78 @@ bash /sdcard/termux_root_capture.sh
 - 之前做的：UFS / USB ACM / pstore / NTFS3(v6.16 backport) / PM6150 电源 / 双 DSI / GPU 固件 / WiFi(ath10k_snoc probe 通过，WLFW 需 MPSS)。
 - 屏幕仍亮灰屏，不能显示画面（下一步查 split display / LM 输出）。
 - 详细日志见工作区 README（/home/hi/s6-gitee/README.md）。
+
+
+## 2026-12-20 Wi-Fi/ADSP diagnostic continuation
+
+Current device: baseline-resume1-dark.img, Linux 6.13.7-h130-mainline build #160, SHA256 b24cc354985411ece9e7ffccd08dc0bb8b5256303932a119be87cfd619da70e2; full boot readback matches. APR/AFE experiments are reverted; checkpoint kernel-files and init source match #152. Generated Image.gz and initramfs now belong to #160. Original delivery final.img remains unchanged.
+
+Backlight target/actual=0, touch suspended=1 irq_disabled=1 follower=1; ADSP and wireless shared-firmware domain running. Wi-Fi associated at 192.168.1.10, DHCP and DNS pass; gateway ping 3/5, external IP 5/5. Wireless stability is NOT solved. Earlier on unchanged #152 four 1 MiB uploads succeeded at 0.688–0.911 Mbit/s with TCP retransmissions. Verified TCP headers show no zero receive window, but are not over-the-air capture.
+
+Still no soundcards: q6afe waits for ADSP readiness. #154/#155 and new #156–#159 diagnostics did not fix registration. A verified 272/272-event GLINK trace shows version/channel handshake and remote APR intents, followed by host 20-byte queries with no APR response/rx_done in the capture window. EBUSY later is a symptom, not an established root cause. Mapper module, old-board and panel-power comparisons are finite samples; no causal fix is claimed. No PCM was opened, no mixer was changed and no audio was played.
+
+Tracing and temporary transfers/HTTP server cleaned up. New report: outputs/s6-bringup/20261220-WiFi波动与ADSP启动对照.md. Snapshot: outputs/s6-diagnostic-adsp-wifi-20261220. User assistance for full shutdown/manual power-on, close-router/other-AP/confirmed 5 GHz and real touch recovery remains pending. Camera/lift, Bluetooth, battery/charging, external NTFS sustained I/O, full suspend and long-term stability remain unfinished. S6 has no cellular baseband. Whole-device goal remains ACTIVE. No independent AI gate or remote push claimed.
+
+
+### 2026-12-20 ADSP queue snapshot and cleanup
+
+Read-only descriptor snapshots additionally show ADSP TX tail=608, head=6120 (5512 bytes pending), RX empty, unchanged from uptime ~590 to ~738 s; wireless-domain queues are empty. The first pending packet is a QRTR/QMI GET_DOMAIN_LIST response (msg 0x21), not an APR packet. Factory ADSP service-domain metadata and mailbox offset match the inspected mainline definitions. No root cause or fix is claimed. External snapshot modules were unloaded and a normal warm reboot performed; current boot ID e014f467-90ac-4ea4-9464-94cee07ddaca, no loaded modules, tainted=512 due existing boot WARN (not zero, external-module taint cleared).
+
+Wi-Fi reconnected at 192.168.1.11: gateway/external IP 5/5 each and DNS rc=0; previous 3/5 gateway result remains relevant. Screen dark, no audio playback.
+
+### 2026-12-20 Bluetooth initialization/scanning and ADSP proxy-resource comparison
+
+# Bluetooth diagnostic progress — December 20, 2026
+
+Whole-device goal remains ACTIVE. Current installed image: bluetooth2-dark.img, Linux 6.13.7-h130-mainline #162, 64 MiB, SHA256 de1cd7c74e5361028a32ccea2786b9a8295cbe1aa08b665932b6d4c72fa9c5cd; full boot readback matches. #161 failed at a missing UART alias; #162 fixes it. #160 and #152 remain available for rollback. Original delivery final.img is untouched.
+
+WCN3990 UART3, stock-mapped rails and standard firmware initialize hci0. With a temporary local address, LE scans observe 39 nonzero distinct addresses and BR/EDR inquiry one; a second warm boot repeats LE discovery. Short simultaneous LE scan/gateway ping observes 36 addresses and 10/10 responses. This is diagnostic progress, not stable Bluetooth completion: no factory address source/auto initialization, no pairing/profile/wake test; startup -84 and zero-address reports remain unexplained. Controller is powered off at handoff.
+
+Wi-Fi remains unstable: first #162 gateway/external pings 1/5 and 2/5; later gateway 10/10; after warm reboot 3/5 and 4/5, DNS successful, current IP 192.168.1.13. Initial association timeout and later reason=15 disconnect are retained. No AP comparison or sustained-stability fix is claimed.
+
+ADSP LCX/LMX/XO runtime holding on #160 did not restore communication. After a normal ADSP restart while held, TX tail/head 864/3392 remained stuck; earliest pending packet now APR TX_DATA (20 bytes), so the earlier QMI response is not an established sole trigger. Module resources auto-released/unloaded. Mailbox return values remain unmeasured. Current ADSP/wireless domains run but no soundcards. No PCM/mixer/audio test was performed.
+
+Current boot dbaadd27-726f-4384-9815-a89f48fbba78: backlight=0, touch suspended=1 irq_disabled=1 follower=1, no loaded modules, tainted=512 from boot WARNs, external-module taint cleared. Tracer=nop, tracing_on/events=0, no instances. Persist unmounted; Wi-Fi config file absent; no live diagnostic scanners/servers. A dead timeout zombie under debug PID1 remains a process-reaping limitation.
+
+Battery/charging was investigated only: factory profiles are 8020 mAh/4.4 V, thermistor 10 kOhm beta3440, distinct from 100/47/150 kOhm ID resistors. QG/ADC/SDAM remain modules, QG disabled; no battery/charger success claim. Existing IOMMU/DSI/clock WARNs, real touch recovery, camera/lift, external NTFS sustained I/O, cold boot, full suspend and long-term validation remain open. S6 has no cellular baseband.
+
+Report: outputs/s6-bringup/20261220-蓝牙初始化扫描与ADSP电源对照.md. Increment: outputs/s6-diagnostic-bluetooth-adsp-20261220. Self-review recorded; independent AI gate not completed. Pending user-assisted checks remain pending; no repeated requests or inferred approval.
+
+Earlier status follows as history.
+
+---
+
+
+### 2026-12-20 APR RX readiness ordering and four warm boots
+
+# APR receive readiness fixes soundcard startup — December 20, 2026
+
+Whole-device goal remains ACTIVE. Current image: apr-rxready2-dark.img, Linux 6.13.7-h130-mainline #165, 64 MiB, SHA256 9f3cc36ed7fba0487216b800519eff77b132236ce9a9dd8d2673e33294d9c36f; full boot readback matches. Four unique whole-device boots register S6 card0. Final patch initializes APR callback state, announces RX readiness, then probes child services; RPMSG avoids duplicate announcement. #163 parent async failed and is reverted. #162 remains a rollback image.
+
+Existing tracepoints show successful ADSP mailbox register writes despite stalled queues in #162/#163. #164 early RX preparation restores APR replies/rx_done, and #165 queue samples show ADSP TX4592/4592 RX7856/7856. No pointer/firmware/mailbox-bit changes or readiness-timeout bypass. No PCM/mixer/audio playback was performed. Audio stability is not proven.
+
+Separate unresolved failure: ADSP-only stop/restart after card registration on #164 triggered DSP fatal plus WCD/codec -16; APR recovered but the soundcard did not rebuild. Do not repeat that operation as a generic diagnostic; current capture script refuses it when card is present. Full-device warm boot restores registration. Cold boot and long-term audio/error recovery remain unverified.
+
+Current boot 11524349-6eb0-4aba-8f65-065a739f00f0: backlight=0, logo disabled, touch suspended=1 irq_disabled=1 follower=1; ADSP/wireless domains running, S6 card0 registered. No loaded external modules, tainted=512 from existing WARNs, external taint cleared. Tracing/events disabled, no instances. Wi-Fi connected at 192.168.1.15 with DNS success but gateway/external pings 2/5 each; earlier candidate DHCP_NO_GATEWAY retained. Bluetooth scan regression observed 25 nonzero distinct addresses; after final reboot controller DOWN RAW pending runtime address. No credentials embedded.
+
+IOMMU/DSI/clock WARNs, Bluetooth -84/address/connection, battery/charging, camera/lift, real touch recovery, external NTFS sustained I/O, full suspend/cold boot/long-term validation and debug PID1 zombie reaping remain open. S6 has no cellular baseband. Report: outputs/s6-bringup/20261220-APR接收准备顺序与声卡启动恢复.md. Snapshot: outputs/s6-checkpoint-apr-rxready-20261220. Self-review only; independent AI gate not completed. Original final.img unchanged; no remote push.
+
+Earlier status follows as history.
+
+---
+
+
+
+# WCD937x lifecycle cleanup — December 20, 2026
+
+Whole-device goal remains ACTIVE. Current Linux 6.13.7-h130-mainline #166 image wcd-lifecycle1-dark.img, 64 MiB, SHA256 7a02221d964c5f96384f0f8be4da20e049bec6fc1ef5b5751b0cc359f94c0c11. Boot full readback matched; boot ID 0518ebbb-430b-46d1-9f53-4998f4aedd1e. Rollback #165 apr-rxready2-dark.img remains available (9f3cc36ed7fba0487216b800519eff77b132236ce9a9dd8d2673e33294d9c36f).
+
+Only new kernel change: WCD937x watchdog managed IRQs now use devm_free_irq on codec removal; failed requests and later probe failures unwind acquired IRQs and clsh_info. APR RX readiness fix retained. Build gate passed; checkpatch 0 errors/0 checks, one missing commit-description metadata warning. Existing init format-truncation build warnings remain.
+
+Single #166 whole-device boot registered S6 card0. Three card driver unbind/rebind rounds released and rebuilt IRQ actions/card successfully. Five idle codec runtime PM on/auto cycles reached active/suspended, slaves resumed; controls restored to auto. No PCM opened, mixer changed, or audio played. These results do NOT establish ADSP-only recovery, full audio stability, cold boot, or whole-system suspend. Previous #164 ADSP-only fatal/-16 failure stays unresolved; no new ADSP stop/start was attempted. Self-review only, independent AI gate not executed, no done transition.
+
+Final state: S6 card0 registered, both PCM status files closed, ADSP/wireless domains running, backlight target/actual=0, logo disabled, touch suspended=1 irq_disabled=1 follower=1, codec/slaves suspended auto, no loaded external modules, tainted=512 from existing startup WARNs. Tracefs reads in final snapshot failed because that path was not mounted; this is not an observed tracing-state result.
+
+Wi-Fi reconnect first timed out in SCANNING; DHCP returned 0 but no lease/gateway. Later logs show completed key exchanges interleaved with handshake timeout, beacon loss and disconnects. Final snapshot in 4WAY_HANDSHAKE, no IP/default route, DHCP_NO_GATEWAY; Wi-Fi is NOT restored/stable. Bluetooth DOWN RAW, no new address/profile validation. Credentials excluded. S6 has no cellular baseband.
+
+Open: ADSP single-domain teardown/recovery; Wi-Fi; Bluetooth address/connections; display/clock/IOMMU WARNs; battery/charging; camera/lift; real multitouch resume; external NTFS sustained I/O; cold boot/system suspend/long-term stability; PID1 orphan reaping. Report: outputs/s6-bringup/20261220-WCD937x资源清理与空闲恢复.md. Snapshot: outputs/s6-checkpoint-wcd-lifecycle-20261220. Prior sealed snapshots and original delivery final.img unchanged; no remote push.

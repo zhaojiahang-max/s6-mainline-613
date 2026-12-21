@@ -14,6 +14,7 @@
 /dts-v1/;
 
 #include <dt-bindings/arm/qcom,ids.h>
+#include <dt-bindings/firmware/qcom,scm.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
@@ -49,10 +50,9 @@
 
 	aliases {
 		serial0 = &uart8;
+		serial1 = &uart3;
 		wifi0 = &wifi;
-		/* FIXME: bluetooth node is defined in sm7150-xiaomi-common.dtsi,
-		 * not in sm7150.dtsi. Add bluetooth0 = &bluetooth; only after you
-		 * define a &bluetooth node (needed for WCN3990 BT on S6). */
+		bluetooth0 = &bluetooth;
 	};
 
 	chosen {
@@ -93,13 +93,13 @@
 
 	/* PM6150L LPG1, downstream period 200 us = 200000 ns.
 	 * Two endpoints plus 255 interpolated steps produce levels 0..255.
-	 * default-brightness-level is an index: 70 matches downstream 0x46. */
+	 * Keep the debug image dark until display output is explicitly requested. */
 	backlight: backlight {
 		compatible = "pwm-backlight";
 		pwms = <&pm6150l_lpg 4 200000>;
 		brightness-levels = <0 255>;
 		num-interpolated-steps = <255>;
-		default-brightness-level = <70>;
+		default-brightness-level = <0>;
 		enable-gpios = <&pm6150l_gpios 5 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&panel_backlight_en_pin>;
@@ -142,6 +142,19 @@
  * This region does not overlap cont_splash (0x9c000000 + 0x1700000 = 0x9d700000).
  * Requires CONFIG_PSTORE=y CONFIG_PSTORE_RAM=y in the kernel config. */
 &reserved_memory {
+	/* Downstream allocates 2 MiB plus guard pages dynamically for client 1.
+	 * Reserve it through memblock below 4 GiB, without inventing a fixed IPA. */
+	rmtfs_mem: rmtfs {
+		compatible = "qcom,rmtfs-mem";
+		size = <0 0x202000>;
+		alignment = <0 0x1000>;
+		alloc-ranges = <0 0x80000000 0 0x80000000>;
+		no-map;
+		qcom,client-id = <1>;
+		qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+		qcom,use-guard-pages;
+	};
+
 	ramoops@a2100000 {
 		compatible = "ramoops";
 		reg = <0x0 0xa2100000 0x0 0x80000>;
@@ -176,6 +189,7 @@
 
 	touchscreen: touchscreen@38 {
 		compatible = "focaltech,fts";
+		panel = <&panel>;
 		reg = <0x38>;
 		interrupt-parent = <&tlmm>;
 		interrupts = <9 IRQ_TYPE_LEVEL_LOW>;
@@ -519,7 +533,7 @@
 
 &wifi {
 	status = "okay";
-	qcom,msa-fixed-perm;
+	qcom,ath10k-calibration-variant = "EEBBK_S6";
 	vdd-0.8-cx-mx-supply = <&vreg_l9a_0p62>;
 	vdd-1.8-xo-supply = <&vreg_l1c_1p62>;
 	vdd-1.3-rfa-supply = <&vreg_l2c_1p2>;
@@ -544,7 +558,7 @@
 	sound {
 		compatible = "qcom,sm8250-sndcard";
 		model = "EEBBK S6";
-		audio-routing = "IN1_HPHL", "HPHL_OUT", "IN2_HPHR", "HPHR_OUT", "IN3_AUX", "AUX_OUT", "SpkrLeft IN", "WSA_SPK1 OUT", "SpkrRight IN", "WSA_SPK2 OUT";
+		audio-routing = "IN1_HPHL", "HPHL_OUT", "IN2_HPHR", "HPHR_OUT", "IN3_AUX", "AUX_OUT";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
@@ -735,89 +749,73 @@
 	};
 };
 
-&soc {
-	wsa_macro: wsamacro@62f00000 {
-		compatible = "qcom,sm8250-lpass-wsa-macro";
-		reg = <0 0x62f00000 0 0x1000>;
-		clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
-			 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
-			 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
-			 <&vamacro>;
-		clock-names = "mclk", "npl", "macro", "fsgen";
-		#clock-cells = <0>;
-		clock-output-names = "mclk";
-		#sound-dai-cells = <1>;
+
+/* Runtime Android evidence: two AWINIC PID 0x1852 amplifiers on QUP13,
+ * driven by TERT_MI2S_RX. The generic WSA881x nodes are not fitted here.
+ */
+&i2c9 {
+	aw_spk_l: amplifier@34 {
+		compatible = "awinic,aw1852";
+		reg = <0x34>;
+		reset-gpios = <&tlmm 51 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
-		pinctrl-0 = <&wsa_swr_active>;
-	};
-
-	swr0: soundwire@62f10000 {
-		reg = <0 0x62f10000 0 0x2000>;
-		compatible = "qcom,soundwire-v1.5.1";
-		interrupts = <GIC_SPI 295 IRQ_TYPE_LEVEL_HIGH>;
-		clocks = <&wsa_macro>;
-		clock-names = "iface";
-		label = "WSA";
-		qcom,din-ports = <2>;
-		qcom,dout-ports = <6>;
-		qcom,ports-sinterval-low = /bits/ 8 <0x07 0x1f 0x3f 0x07 0x1f 0x3f 0x0f 0x0f>;
-		qcom,ports-offset1 = /bits/ 8 <0x01 0x02 0x0c 0x06 0x12 0x0d 0x07 0x0a>;
-		qcom,ports-offset2 = /bits/ 8 <0xff 0x00 0x1f 0xff 0x00 0x1f 0x00 0x00>;
-		qcom,ports-block-pack-mode = /bits/ 8 <0x0 0x0 0x1 0x0 0x0 0x1 0x0 0x0>;
-		#sound-dai-cells = <1>;
-		#address-cells = <2>;
-		#size-cells = <0>;
-	};
-};
-
-&tlmm {
-	wsa_swr_active: wsa-swr-active-state {
-		clk-pins {
-			pins = "gpio49";
-			function = "wsa_clk";
-			drive-strength = <2>;
-			bias-bus-hold;
-		};
-		data-pins {
-			pins = "gpio50";
-			function = "wsa_data";
-			drive-strength = <4>;
-			bias-bus-hold;
-		};
-	};
-};
-
-&swr0 {
-	status = "okay";
-	wsa_spk_l: speaker@0,3 {
-		compatible = "sdw10217211000";
-		reg = <0 3>;
-		powerdown-gpios = <&tlmm 51 GPIO_ACTIVE_LOW>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&spkr1_sd_n_active>;
+		pinctrl-0 = <&aw_spk_l_reset>;
+		firmware-name = "eebbk/aw1852-spk-l.bin";
 		sound-name-prefix = "SpkrLeft";
 		#sound-dai-cells = <0>;
 	};
-	wsa_spk_r: speaker@0,4 {
-		compatible = "sdw10217211000";
-		reg = <0 4>;
-		powerdown-gpios = <&tlmm 52 GPIO_ACTIVE_LOW>;
+
+	aw_spk_r: amplifier@36 {
+		compatible = "awinic,aw1852";
+		reg = <0x36>;
+		reset-gpios = <&tlmm 52 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
-		pinctrl-0 = <&spkr2_sd_n_active>;
+		pinctrl-0 = <&aw_spk_r_reset>;
+		firmware-name = "eebbk/aw1852-spk-r.bin";
 		sound-name-prefix = "SpkrRight";
 		#sound-dai-cells = <0>;
 	};
 };
 
+&tlmm {
+	aw_spk_l_reset: aw-spk-l-reset-state {
+		pins = "gpio51";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	aw_spk_r_reset: aw-spk-r-reset-state {
+		pins = "gpio52";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&ter_mi2s_active {
+	drive-strength = <8>;
+	bias-disable;
+};
+
+&q6afedai {
+	dai@14 {
+		reg = <TERTIARY_MI2S_RX>;
+		qcom,sd-lines = <1>;
+	};
+};
+
 / {
 	sound {
-		wsa-dai-link {
-			link-name = "WSA Playback";
+		pinctrl-names = "default";
+		pinctrl-0 = <&ter_mi2s_active>;
+		aw1852-playback-dai-link {
+			link-name = "AW1852 Speakers";
 			cpu {
-				sound-dai = <&q6afedai WSA_CODEC_DMA_RX_0>;
+				sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
 			};
 			codec {
-				sound-dai = <&wsa_spk_l>, <&wsa_spk_r>, <&swr0 0>, <&wsa_macro 0>;
+				sound-dai = <&aw_spk_l>, <&aw_spk_r>;
 			};
 			platform {
 				sound-dai = <&q6routing>;
@@ -826,19 +824,50 @@
 	};
 };
 
-&tlmm {
-	spkr1_sd_n_active: spkr1-sd-n-active-state {
-		pins = "gpio51";
-		function = "gpio";
-		drive-strength = <16>;
-		bias-disable;
-		output-high;
+/* The factory DT uses PAS 4 and the same MPSS memory/interrupt layout.
+ * The PAS driver leaves MPSS offline until userspace explicitly starts it.
+ */
+&remoteproc_mpss {
+    status = "okay";
+    firmware-name = "qcom/sm7150/modem.mdt";
+};
+
+/* Stock S6: UART SE3, CTS/RTS/TX/RX = GPIO38/39/40/41.
+ * Supply mapping follows the live stock DT, without changing rail voltages.
+ * Let btqca choose firmware from the controller ROM/SOC version. */
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&uart3 {
+	status = "okay";
+
+	bluetooth: bluetooth {
+		compatible = "qcom,wcn3990-bt";
+		vddio-supply = <&vreg_l10a_1p8>;
+		vddxo-supply = <&vreg_l1c_1p62>;
+		vddrf-supply = <&vreg_l2c_1p2>;
+		vddch0-supply = <&vreg_l10c_3p2>;
+		max-speed = <3200000>;
 	};
-	spkr2_sd_n_active: spkr2-sd-n-active-state {
-		pins = "gpio52";
-		function = "gpio";
-		drive-strength = <16>;
-		bias-disable;
-		output-high;
-	};
+};
+
+&qup_uart3_cts {
+	drive-strength = <2>;
+	bias-disable;
+};
+
+&qup_uart3_rx {
+	drive-strength = <2>;
+	bias-disable;
+};
+
+&qup_uart3_rts {
+	drive-strength = <2>;
+	bias-pull-down;
+};
+
+&qup_uart3_tx {
+	drive-strength = <2>;
+	bias-pull-up;
 };
