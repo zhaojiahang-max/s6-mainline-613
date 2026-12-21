@@ -2,7 +2,13 @@
 
 把步步高 S6 学习平板的原厂 4.14 内核迁移到主线 **Linux 6.13.7**（`sm7150-mainline`），目标是让主线内核在这台骁龙 730G 设备上真正跑起来。
 
-> **最新状态（2026-12-16）**：内核已含 PDC + SELinux 双补丁并完成编译。已完整解包当前安卓16原厂 boot.img(64MB)/dtbo.img(24MB)，确认其主板 DTB 与参考 DTB 同源（msm-id=366 / board-id=0x22 / sdmmagpiep-idp）。定位到两个关键根因：① pdcfull 只改 PDC 节点 cell 数、未同步全树 3-cell 中断导致退步；② **80KB 主线 DTB 卡 fb 的真因是 board-id=<0 0> 不匹配本机 ABL（要求 0x22）**。已据此修正主线 DTS 根身份并生成 `boot-mainline-idp.img`，**等待真机验证是否越过 fb**。详见 `reference/DMESG-ANALYSIS.md` 第七节。
+> **当前状态（2026-12-21）**：Linux 6.13.7 #182 已在 S6 启动并可通过 SSH 访问，显示与双扬声器已有现场确认。仓库同时保存后续 Android 启动准备源码；Android 桌面尚未启动，摄像头/升降、PD/旁路供电和完整驱动稳定性仍待完成。
+>
+> 最新完整内核见 [GitHub 内核仓](https://github.com/zhaojiahang-max/s6-linux-kernel-6.13)，Gitee 五个分片保存同一源码。`kernel/` 中的 DTS、defconfig、panel 源码已从完整树同步。`runtime/` 保存最新调试 init、Android first-stage 和构建/打包脚本快照。详见 [源码快照说明](docs/SOURCE-SNAPSHOT-20261221.md) 与 [STATUS](STATUS.md)。
+
+以下保留历史移植记录，镜像和阶段结论以最新状态说明为准。
+
+> **历史状态（2026-12-16）**：内核已含 PDC + SELinux 双补丁并完成编译。已完整解包当前安卓16原厂 boot.img(64MB)/dtbo.img(24MB)，确认其主板 DTB 与参考 DTB 同源（msm-id=366 / board-id=0x22 / sdmmagpiep-idp）。定位到两个关键根因：① pdcfull 只改 PDC 节点 cell 数、未同步全树 3-cell 中断导致退步；② **80KB 主线 DTB 卡 fb 的真因是 board-id=<0 0> 不匹配本机 ABL（要求 0x22）**。已据此修正主线 DTS 根身份并生成 `boot-mainline-idp.img`，**等待真机验证是否越过 fb**。详见 `reference/DMESG-ANALYSIS.md` 第七节。
 
 ## 目标设备
 

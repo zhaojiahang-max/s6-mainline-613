@@ -55,6 +55,14 @@
 		bluetooth0 = &bluetooth;
 	};
 
+	firmware {
+		android {
+			compatible = "android,firmware";
+			/* Android init uses the mainline sysfs path, before ABL's old cmdline. */
+			boot_devices = "soc@0/1d84000.ufshc";
+		};
+	};
+
 	chosen {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -125,9 +133,9 @@
 };
 
 /*
- * NOTE: cont_splash_mem is NOT defined in sm7150.dtsi (it lives in
- * sm7150-xiaomi-common.dtsi). We intentionally do not reference it here;
- * the simple-framebuffer node above is enough for first-boot console.
+ * The bootloader framebuffer must also be reserved below. A framebuffer
+ * resource alone does not keep the page allocator or the linear map out
+ * of its backing RAM. Reserve the full downstream cont_splash region.
  *
  * Also do NOT /delete-node/ gpu_mem / wlan_msa_mem / adsp_mem etc.: those
  * are referenced by memory-region = <&...> in sm7150.dtsi, and deleting
@@ -142,6 +150,13 @@
  * This region does not overlap cont_splash (0x9c000000 + 0x1700000 = 0x9d700000).
  * Requires CONFIG_PSTORE=y CONFIG_PSTORE_RAM=y in the kernel config. */
 &reserved_memory {
+	/* Exact downstream cont_splash_region extent. Keep ABL scanout RAM
+	 * out of the allocator and linear map until native DRM takes over. */
+	cont_splash_mem: splash@9c000000 {
+		reg = <0x0 0x9c000000 0x0 0x1700000>;
+		no-map;
+	};
+
 	/* Downstream allocates 2 MiB plus guard pages dynamically for client 1.
 	 * Reserve it through memblock below 4 GiB, without inventing a fixed IPA. */
 	rmtfs_mem: rmtfs {
@@ -558,7 +573,15 @@
 	sound {
 		compatible = "qcom,sm8250-sndcard";
 		model = "EEBBK S6";
-		audio-routing = "IN1_HPHL", "HPHL_OUT", "IN2_HPHR", "HPHR_OUT", "IN3_AUX", "AUX_OUT";
+		audio-routing =
+			"IN1_HPHL", "HPHL_OUT",
+			"IN2_HPHR", "HPHR_OUT",
+			"IN3_AUX", "AUX_OUT",
+			"AMIC1", "MIC BIAS1",
+			"AMIC2", "MIC BIAS2",
+			"AMIC3", "MIC BIAS3",
+			"TX SWR_ADC0", "ADC1_OUTPUT",
+			"TX SWR_ADC2", "ADC2_OUTPUT";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
@@ -697,7 +720,7 @@
 	wcd_tx: codec@0,3 {
 		compatible = "sdw20217010a00";
 		reg = <0 3>;
-		qcom,tx-port-mapping = <1 2 3 4>;
+		qcom,tx-port-mapping = <2 3 4 5>;
 	};
 };
 
@@ -725,6 +748,20 @@
 
 / {
 	sound {
+		/* Factory audio-record uses TX DMA 3 and WCD9375 ADC1/ADC2. */
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+			cpu {
+				sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+			};
+			codec {
+				sound-dai = <&wcd937x 1>, <&swr2 0>, <&txmacro 0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
 		wcd-playback-dai-link {
 			link-name = "WCD Playback";
 			cpu {

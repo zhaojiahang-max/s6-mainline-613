@@ -1,3 +1,20 @@
+## 2026-12-21 源码同步状态
+
+当前设备最近一次现场记录为 Linux 6.13.7-h130-mainline #182，SSH 已通，尚未进入 Android 桌面。
+本轮仅同步源码，没有刷写 boot、修改分区、重启设备或重新播放音频。
+
+- 完整内核源码包含双 DSI 初始化顺序、FocalTech panel follower、AW1852 双功放、APR/RPMsg 接收就绪及音频/时钟生命周期修复。
+- 最新 defconfig 包含 EROFS、NTFS3、Binder/BinderFS、FUSE、IPv6、dm-verity 等 Android 准备配置，禁用企鹅 LOGO。
+- 当前源码已包含后续 Android 启动候选的配置/设备树，不能把它等同于已验证的 #182 boot。
+- #182 镜像 SHA256：`e8c3a9f9f64aa37e187d19b5dd177e121c6bb9b5cc6f52da4c44c6850fd950fb`。
+- Android stage1 候选已准备但未刷入；Android 16/17/18 桌面启动尚未完成。
+- 2026-12-21 现场记录：Wi-Fi/SSH 60 秒检查无丢包；GPU 可枚举，Turnip 物理设备 Vulkan API 1.3.354；音频此前由用户确认双侧有音乐。
+- 长期稳定性、麦克风、蓝牙耳机音频仍未验收；前后摄像头/升降、电源管理/PD/旁路供电仍未接通；当前运行环境没有 SELinux enforcing 证据。
+
+完整源码与工程快照坐标、构建脚本依赖及限制见 `docs/SOURCE-SNAPSHOT-20261221.md`。
+
+---
+
 # S6 #182 permanent boot reflash — December 20, 2026
 
 Updated 2026-12-20T22:14:47+08:00. Goal ACTIVE. User authorized permanent boot flashing and requires a verified backup before any other partition write. Linux 6.13.7-h130-mainline #182 is now running on the device. Android desktop is not booted; PID 1 remains /init.
